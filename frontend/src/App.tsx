@@ -1,11 +1,13 @@
 import { lazy, Suspense } from "react"
-import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom"
+import { BrowserRouter, Routes, Route, Navigate, useLocation } from "react-router-dom"
 import { SpeedInsights } from "@vercel/speed-insights/react"
 import { Analytics } from "@vercel/analytics/react"
 import Navbar from "./components/Navbar"
+import SiteFooter from "./components/SiteFooter"
 import ThemeNudge from "./components/ThemeNudge"
 import ChangesNotice from "./components/ChangesNotice"
 import { TrackerProvider } from "./components/TrackerContext"
+import { ForYouProvider } from "./components/ForYouContext"
 import { AgentOverlay } from "./components/AgentOverlay"
 import ErrorBoundary from "./components/ErrorBoundary"
 import { usePageMeta } from "./utils/seo"
@@ -70,10 +72,18 @@ function HomeRoute() {
     )
 }
 
+function RouteFooter() {
+    // Home and Landing already end with their own footer.
+    const { pathname } = useLocation()
+    if (pathname === "/") return null
+    return <SiteFooter />
+}
+
 function App() {
     return (
         <BrowserRouter>
             <TrackerProvider>
+            <ForYouProvider>
                     <div>
                         <Navbar />
                         <ThemeNudge />
@@ -92,7 +102,7 @@ function App() {
                                                 description: "Browse thousands of active software engineering internships and new-grad positions. Filter by company, role, location, FAANG status, and company size.",
                                                 path: "/jobs",
                                             }} />
-                                            <main className="standard-layout"><Jobs /></main>
+                                            <main className="full-width-layout"><Jobs /></main>
                                         </>
                                     }
                                 />
@@ -116,6 +126,8 @@ function App() {
                                     }
                                 />
                                 <Route path="/resume" element={<Navigate to="/settings" replace />} />
+                                {/* For You became a drawer on the listings page. */}
+                                <Route path="/for-you" element={<Navigate to="/jobs" replace />} />
                                 <Route
                                     path="/auth"
                                     element={
@@ -159,10 +171,12 @@ function App() {
                             </Suspense>
                             </ErrorBoundary>
                         </div>
+                        <RouteFooter />
                         <AgentOverlay />
                         <SpeedInsights />
                         <Analytics />
                     </div>
+            </ForYouProvider>
                 </TrackerProvider>
         </BrowserRouter>
     )

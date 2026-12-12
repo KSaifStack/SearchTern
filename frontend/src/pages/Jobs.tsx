@@ -1,18 +1,28 @@
-import { useState, useEffect, useRef, useMemo, Fragment } from "react"
+import { useState, useEffect, useRef, useMemo } from "react"
 import { Link } from "react-router-dom"
-import { Table, Pagination, Popover, Text, Select, Badge } from '@mantine/core'
+import { Pagination, Popover, Text, Select, Badge, Tooltip } from '@mantine/core'
 import { notifications } from '@mantine/notifications'
-import { checkHealth, fetchSources, pullJob } from "../api/internships"
-import { BookmarkSimpleIcon, FunnelSimple, CaretLeft, CaretRight, CaretDown, ArrowSquareOut } from '@phosphor-icons/react';
+import { checkHealth, fetchSources } from "../api/internships"
+import { BookmarkSimpleIcon, FunnelSimple, CaretLeft, CaretRight, ArrowSquareOut, ListBullets, SquaresFour, MapPin, Clock, Briefcase, Tag, CurrencyDollar, SparkleIcon } from '@phosphor-icons/react';
+import type { Icon } from '@phosphor-icons/react';
 import "../styles/Table.css"
 import { getRecent, clearCache, getSecondsUntilNextHour } from "../services/internshipmanager"
 import { useTracker } from "../components/TrackerContext"
+import { useAuth } from "../components/AuthContext"
 import { makeJobFingerprint } from "../utils/jobFingerprint"
+import {
+  loadLocalJobFilters, saveLocalJobFilters, accountJobFilters, saveAccountJobFilters, sameJobFilters,
+} from "../utils/jobFilterPrefs"
+import type { JobFilterPrefs } from "../utils/jobFilterPrefs"
 import { parseLocation, US_STATES, trimLocations } from "../utils/locationFilter"
 import type { ParsedLocation } from "../utils/locationFilter"
 import { matchCompanyMeta, EMPLOYEE_BUCKETS, inEmployeeBucket } from "../utils/companyMeta"
 import { CompanyFavicon } from "../components/CompanyFavicon"
-import { parseJobDescription } from "../utils/jobDescription"
+import { estimateSalary } from "../utils/salaryEstimate"
+import { rankJobs } from "../utils/forYou"
+import { useForYou } from "../components/ForYouContext"
+import ForYouDrawer from "../components/ForYouDrawer"
+import type { FeedJob } from "../components/ForYouDrawer"
 
 interface Job {
   id: number
@@ -25,6 +35,7 @@ interface Job {
   season?: string
   category?: string
   visa_sponsor?: boolean
+  has_overview?: boolean
 }
 
 const STALE_DAYS = 21
@@ -34,6 +45,32 @@ const RECENCY_OPTIONS = [
   { days: 14, label: 'Past 14 days' },
   { days: 30, label: 'Past 30 days' },
 ]
+
+// Explorer-style layouts. Tiles trade density for detail, so each view carries
+// its own page size: the compact list shows more listings per page.
+type ViewMode = 'tiles' | 'list'
+const VIEW_MODES: { value: ViewMode; label: string; hint: string; perPage: number; icon: Icon }[] = [
+  { value: 'tiles', label: 'Tiles', hint: 'Full details, 24 per page', perPage: 24, icon: SquaresFour },
+  { value: 'list', label: 'List', hint: 'Compact, 60 per page', perPage: 60, icon: ListBullets },
+]
+const VIEW_STORAGE_KEY = 'searchtern-jobs-view'
+
+function readStoredView(): ViewMode {
+  try {
+    const v = localStorage.getItem(VIEW_STORAGE_KEY)
+    if (VIEW_MODES.some(m => m.value === v)) return v as ViewMode
+  } catch {
+    // Blocked storage: fall through to the default layout.
+  }
+  return 'tiles'
+}
+
+function formatSeason(season?: string): string | null {
+  if (!season || season === 'searchtern') return null
+  if (season === 'offseason') return 'Off-season'
+  return /^\d{4}$/.test(season) ? `Summer ${season}` : season
+}
+
 
 const SORT_OPTIONS = [
   { value: 'newest', label: 'Newest' },
@@ -54,10 +91,6 @@ function isStale(j: Job): boolean {
 function jobKey(c: string, r: string, l: string): string {
   return [c, r, l].map(s => (s || '').toLowerCase().replace(/\s+/g, ' ').trim()).join('|')
 }
-function clampPreview(text: string, max = 320): string {
-  const s = text.replace(/\s+/g, ' ').trim()
-  return s.length <= max ? s : s.slice(0, max).replace(/\s+\S*$/, '') + '…'
-}
 
 function Jobs() {
   const [allJobs, setAllJobs] = useState<Job[]>([])
@@ -72,52 +105,97 @@ function Jobs() {
   const [refreshCountdown, setRefreshCountdown] = useState(() => getSecondsUntilNextHour())
   const debounceRef = useRef<number | undefined>(undefined)
   const [searchText, setSearchText] = useState('')
-  const [sortOrder, setSortOrder] = useState('newest')
-  const [categoryFilters, setCategoryFilters] = useState<string[]>([])
-  const [typeFilters, setTypeFilters] = useState({ internship: true, newgrad: true })
   const [sortOpen, setSortOpen] = useState(false)
   const [roleOpen, setRoleOpen] = useState(false)
   const [filtersOpen, setFiltersOpen] = useState(false)
-  const [countryFilter, setCountryFilter] = useState('')
-  const [stateFilter, setStateFilter] = useState('')
-  const [faangOnly, setFaangOnly] = useState(false)
-  const [visaSponsorOnly, setVisaSponsorOnly] = useState(false)
-  const [employeeBucket, setEmployeeBucket] = useState<string>('')
-  const [recencyDays, setRecencyDays] = useState(0)
-  const [hideStale, setHideStale] = useState(() => {
+  const [forYouOpen, setForYouOpen] = useState(false)
+
+  // For You lives here instead of its own page: the same ranking the daily
+  // email uses, surfaced over the listings the user is already looking at.
+  const { profile: forYouProfile } = useForYou()
+  const forYouMatches = useMemo(
+    () => (forYouProfile ? rankJobs(allJobs as FeedJob[], forYouProfile, 200) : []),
+    [allJobs, forYouProfile]
+  )
+
+  // Filter/sort settings are remembered: this browser's copy seeds the first
+  // render, and a signed-in user's account copy replaces it (see below).
+  const { user } = useAuth()
+  const [initialFilters] = useState(loadLocalJobFilters)
+  const [sortOrder, setSortOrder] = useState(initialFilters.sortOrder)
+  const [categoryFilters, setCategoryFilters] = useState<string[]>(initialFilters.categoryFilters)
+  const [typeFilters, setTypeFilters] = useState(initialFilters.typeFilters)
+  const [countryFilter, setCountryFilter] = useState(initialFilters.countryFilter)
+  const [stateFilter, setStateFilter] = useState(initialFilters.stateFilter)
+  const [faangOnly, setFaangOnly] = useState(initialFilters.faangOnly)
+  const [visaSponsorOnly, setVisaSponsorOnly] = useState(initialFilters.visaSponsorOnly)
+  const [employeeBucket, setEmployeeBucket] = useState<string>(initialFilters.employeeBucket)
+  const [recencyDays, setRecencyDays] = useState(initialFilters.recencyDays)
+  const [hideStale, setHideStale] = useState(initialFilters.hideStale)
+
+  // Key order matches JobFilterPrefs so sameJobFilters' JSON compare is stable.
+  const filterPrefs = useMemo<JobFilterPrefs>(() => ({
+    sortOrder, categoryFilters, typeFilters, countryFilter, stateFilter,
+    faangOnly, visaSponsorOnly, employeeBucket, recencyDays, hideStale,
+  }), [sortOrder, categoryFilters, typeFilters, countryFilter, stateFilter, faangOnly, visaSponsorOnly, employeeBucket, recencyDays, hideStale])
+
+  // On sign-in, the account's saved settings win over this browser's. Done
+  // during render (not in an effect) so the first committed render already
+  // shows them and the save effect below never sees the stale local copy.
+  const [hydratedUserId, setHydratedUserId] = useState<string | null>(null)
+  const currentUserId = user?.id ?? null
+  if (currentUserId !== hydratedUserId) {
+    setHydratedUserId(currentUserId)
+    const saved = user ? accountJobFilters(user) : null
+    if (saved) {
+      setSortOrder(saved.sortOrder)
+      setCategoryFilters(saved.categoryFilters)
+      setTypeFilters(saved.typeFilters)
+      setCountryFilter(saved.countryFilter)
+      setStateFilter(saved.stateFilter)
+      setFaangOnly(saved.faangOnly)
+      setVisaSponsorOnly(saved.visaSponsorOnly)
+      setEmployeeBucket(saved.employeeBucket)
+      setRecencyDays(saved.recencyDays)
+      setHideStale(saved.hideStale)
+      setPage(1)
+    }
+  }
+
+  useEffect(() => { saveLocalJobFilters(filterPrefs) }, [filterPrefs])
+
+  // Account copy: debounced so clicking through several checkboxes is one
+  // request. If they navigate away mid-debounce, flush it on unmount.
+  const pendingAccountSave = useRef<JobFilterPrefs | null>(null)
+  useEffect(() => {
+    pendingAccountSave.current = null
+    if (!user || sameJobFilters(accountJobFilters(user), filterPrefs)) return
+    pendingAccountSave.current = filterPrefs
+    const t = window.setTimeout(() => {
+      pendingAccountSave.current = null
+      void saveAccountJobFilters(filterPrefs)
+    }, 800)
+    return () => clearTimeout(t)
+  }, [user, filterPrefs])
+  useEffect(() => () => {
+    if (pendingAccountSave.current) void saveAccountJobFilters(pendingAccountSave.current)
+  }, [])
+
+  const [viewMode, setViewMode] = useState<ViewMode>(readStoredView)
+  const activeView = VIEW_MODES.find(m => m.value === viewMode) ?? VIEW_MODES[0]
+  const perPage = activeView.perPage
+
+  // Keep the first listing on screen visible across a layout change instead of
+  // jumping back to page 1 (or past the end, since page sizes differ).
+  function changeView(next: ViewMode) {
+    const nextPer = VIEW_MODES.find(m => m.value === next)!.perPage
+    const firstIndex = (page - 1) * perPage
+    setViewMode(next)
+    setPage(Math.floor(firstIndex / nextPer) + 1)
     try {
-      return localStorage.getItem('searchtern-hide-stale') === '1'
+      localStorage.setItem(VIEW_STORAGE_KEY, next)
     } catch {
-      // Private mode / blocked storage: the filter is a preference, not a
-      // requirement, so fall back to the default rather than failing the render.
-      return false
-    }
-  })
-
-  const perPage = 15;
-
-  const [expandedKey, setExpandedKey] = useState<string | null>(null)
-  const [detailCache, setDetailCache] = useState<Record<string, { description: string | null; status: 'loading' | 'ready' | 'error' }>>({})
-
-  // Backend ids rotate every scrape, so cache/expand state is keyed by the
-  // stable content fingerprint and only uses the id for the one-off fetch.
-  function toggleExpand(job: Job) {
-    const key = makeJobFingerprint(job.company, job.role, job.location)
-    if (expandedKey === key) {
-      setExpandedKey(null)
-      return
-    }
-    setExpandedKey(key)
-    if (!detailCache[key]) {
-      setDetailCache(prev => ({ ...prev, [key]: { description: null, status: 'loading' } }))
-      pullJob(job.id).then(res => {
-        setDetailCache(prev => ({
-          ...prev,
-          [key]: res
-            ? { description: res.description ?? null, status: 'ready' }
-            : { description: null, status: 'error' }
-        }))
-      })
+      // Preference just won't survive the session.
     }
   }
 
@@ -178,6 +256,14 @@ function Jobs() {
       .map(([abbr]) => abbr)
   }, [parsedLocations, countryFilter])
 
+  // Older API builds don't ship visa_sponsor at all, and filtering on the
+  // missing field silently returns zero rows for every query. The active flag
+  // is derived rather than reset in an effect, so the checkbox and the results
+  // agree within the same render and nothing cascades.
+  const visaSponsorDataMissing = !loading && allJobs.length > 0 &&
+    !allJobs.some(job => typeof job.visa_sponsor === 'boolean')
+  const visaSponsorActive = visaSponsorOnly && !visaSponsorDataMissing
+
   const categoryOptions = useMemo(() => {
     const counts: Record<string, number> = {}
     for (const j of allJobs) {
@@ -188,6 +274,14 @@ function Jobs() {
       .sort((a, b) => b[1] - a[1])
       .map(([name]) => name)
   }, [allJobs])
+
+  // A saved role category can disappear from the feed. It would then have no
+  // checkbox to untick yet still filter everything out, so once listings have
+  // loaded, only categories that still exist count.
+  const activeCategoryFilters = useMemo(
+    () => categoryOptions.length ? categoryFilters.filter(c => categoryOptions.includes(c)) : categoryFilters,
+    [categoryFilters, categoryOptions]
+  )
 
   const filtered = useMemo(() => {
     let jobs = allJobs.filter(j => j && j.company)
@@ -205,10 +299,11 @@ function Jobs() {
     }
     if (countryFilter) jobs = jobs.filter(j => parsedLocations.get(j.id)?.countries.includes(countryFilter))
     if (stateFilter) jobs = jobs.filter(j => parsedLocations.get(j.id)?.states.includes(stateFilter))
-    if (categoryFilters.length) jobs = jobs.filter(j => j.category && categoryFilters.includes(j.category))
+    if (activeCategoryFilters.length) jobs = jobs.filter(j => j.category && activeCategoryFilters.includes(j.category))
     if (!typeFilters.internship) jobs = jobs.filter(j => j.type === 'newgrad')
     if (!typeFilters.newgrad) jobs = jobs.filter(j => j.type !== 'newgrad')
-    if (visaSponsorOnly) jobs = jobs.filter(j => j.visa_sponsor)
+    // === true, not truthy: a stringified "false" must never match.
+    if (visaSponsorActive) jobs = jobs.filter(j => j.visa_sponsor === true)
     if (faangOnly || employeeBucket) {
       jobs = jobs.filter(j => {
         const meta = matchCompanyMeta(j.company)
@@ -232,10 +327,10 @@ function Jobs() {
       const bNum = isNaN(bParsed) ? 999 : bParsed
       return sortOrder === 'newest' ? aNum - bNum : bNum - aNum
     })
-  }, [allJobs, searchText, sortOrder, categoryFilters, typeFilters, countryFilter, stateFilter, parsedLocations, faangOnly, visaSponsorOnly, employeeBucket, hideStale, recencyDays])
+  }, [allJobs, searchText, sortOrder, categoryFilters, typeFilters, countryFilter, stateFilter, parsedLocations, faangOnly, visaSponsorActive, employeeBucket, hideStale, recencyDays])
 
-  const totalPages = useMemo(() => Math.max(1, Math.ceil(filtered.length / perPage)), [filtered])
-  const paginated = useMemo(() => filtered.slice((page - 1) * perPage, page * perPage), [filtered, page])
+  const totalPages = useMemo(() => Math.max(1, Math.ceil(filtered.length / perPage)), [filtered, perPage])
+  const paginated = useMemo(() => filtered.slice((page - 1) * perPage, page * perPage), [filtered, page, perPage])
 
   const activeFilterCount =
     (recencyDays > 0 ? 1 : 0) +
@@ -244,7 +339,7 @@ function Jobs() {
     (countryFilter ? 1 : 0) +
     (stateFilter ? 1 : 0) +
     (faangOnly ? 1 : 0) +
-    (visaSponsorOnly ? 1 : 0) +
+    (visaSponsorActive ? 1 : 0) +
     (employeeBucket ? 1 : 0)
 
   function clearFilters() {
@@ -256,17 +351,13 @@ function Jobs() {
     setFaangOnly(false)
     setVisaSponsorOnly(false)
     setEmployeeBucket('')
-    try {
-      localStorage.setItem('searchtern-hide-stale', '0')
-    } catch {
-      // Preference just won't survive the session.
-    }
     setPage(1)
   }
 
   useEffect(() => {
     if (page > totalPages) setPage(totalPages)
   }, [totalPages, page])
+
 
   const onSearchChange = (val: string) => {
     setSearch(val)
@@ -310,6 +401,147 @@ function Jobs() {
     }
   }
 
+  function renderSaveButton(job: Job, size: number) {
+    const tracked = isJobTracked(job.company, job.role, job.location)
+    return (
+      <button
+        type="button"
+        className="job-card-save"
+        onClick={(e) => { e.stopPropagation(); toggleSave(job) }}
+        aria-pressed={tracked}
+        aria-label={tracked ? `Remove ${job.company} from tracker` : `Save ${job.company} to tracker`}
+        title={tracked ? 'Saved to tracker' : 'Save to tracker'}
+      >
+        <BookmarkSimpleIcon
+          size={size}
+          weight={tracked ? 'fill' : 'regular'}
+          color={tracked ? 'var(--accent-color)' : 'currentColor'}
+        />
+      </button>
+    )
+  }
+
+  function renderCardViews() {
+    if (loading) return <p className="empty-state job-view-empty">Loading...</p>
+    if (paginated.length === 0) return <p className="empty-state job-view-empty">No listings found!</p>
+
+    if (viewMode === 'list') {
+      return (
+        <ul className="job-list">
+          {paginated.map(job => (
+            <li key={job.id} className="job-list-item" style={{ opacity: isStale(job) ? 0.55 : 1 }}>
+              {renderSaveButton(job, 18)}
+              <CompanyFavicon company={job.company} />
+              <span className="job-list-main">
+                <span className="job-list-company">{job.company}</span>
+                <a
+                  href={job.link}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="apply-link job-list-role"
+                  title={`${job.role} — apply at ${job.company}`}
+                >
+                  {job.role}
+                </a>
+              </span>
+              <span className="job-list-date">{formatRelativeDate(job.date)}</span>
+            </li>
+          ))}
+        </ul>
+      )
+    }
+
+    return (
+      <div className="job-grid">
+        {paginated.map(job => {
+          const stale = isStale(job)
+          const repost = (freshness.get(jobKey(job.company, job.role, job.location)) || 0) > 1
+          const meta = matchCompanyMeta(job.company)
+          const season = formatSeason(job.season)
+          const typeLabel = job.type === 'newgrad' ? 'New Grad' : 'Internship'
+          const salary = estimateSalary({
+            category: job.category,
+            type: job.type,
+            topTier: meta?.faang === true,
+            inUS: parsedLocations.get(job.id)?.countries.includes('United States') === true,
+          })
+          return (
+            <article key={job.id} className="job-card" style={{ opacity: stale ? 0.6 : 1 }}>
+              {/* A <div>, not a <header>: index.css styles every <header> as the
+                  site nav bar (fill, shadow, 0 20px padding), which painted a
+                  floating rectangle around the company, role row and bookmark. */}
+              <div className="job-card-header">
+                <CompanyFavicon company={job.company} />
+                <span className="job-card-company" title={job.company}>{job.company}</span>
+                {renderSaveButton(job, 20)}
+              </div>
+
+              <a
+                href={job.link}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="apply-link job-card-role"
+                title={`Apply at ${job.company} — opens the employer's site`}
+              >
+                {job.role}
+              </a>
+
+              {/* Only render the pay pill when there is a figure to show. */}
+              {salary && (
+                <span className="job-card-salary" title={salary.explanation}>
+                  <CurrencyDollar size={14} weight="bold" aria-hidden="true" />
+                  {salary.label}
+                  <span className="visually-hidden-text"> ({salary.explanation})</span>
+                </span>
+              )}
+
+              <ul className="job-card-facts">
+                <li title={job.location}>
+                  <MapPin size={14} weight="bold" aria-hidden="true" />
+                  <span className="job-card-fact-text">{trimLocations(job.location) || 'Location not listed'}</span>
+                </li>
+                <li>
+                  <Clock size={14} weight="bold" aria-hidden="true" />
+                  <span className="job-card-fact-text">
+                    {formatRelativeDate(job.date) === 'N/A' ? 'Post date unknown' : `Posted ${formatRelativeDate(job.date).toLowerCase()}`}
+                  </span>
+                </li>
+                <li>
+                  <Briefcase size={14} weight="bold" aria-hidden="true" />
+                  <span className="job-card-fact-text">{typeLabel}{season ? ` · ${season}` : ''}</span>
+                </li>
+                {job.category && (
+                  <li>
+                    <Tag size={14} weight="bold" aria-hidden="true" />
+                    <span className="job-card-fact-text">{job.category}</span>
+                  </li>
+                )}
+              </ul>
+
+              {(stale || repost || job.visa_sponsor === true || meta?.faang) && (
+                <div className="job-card-badges">
+                  {job.visa_sponsor === true && <Badge size="xs" variant="light" color="teal">H-1B sponsor</Badge>}
+                  {meta?.faang && <Badge size="xs" variant="light" color="blue">FAANG+</Badge>}
+                  {repost && <Badge size="xs" variant="light" color="yellow">Reposted</Badge>}
+                  {stale && <Badge size="xs" variant="light" color="gray">Likely filled</Badge>}
+                </div>
+              )}
+
+              <footer className="job-card-footer">
+                <a href={job.link} target="_blank" rel="noreferrer" className="inline-job-detail-apply">
+                  Apply <ArrowSquareOut size={14} weight="bold" />
+                </a>
+                <Link to={`/jobs/${job.id}`} className="inline-job-detail-link">
+                  {job.has_overview ? 'View overview →' : 'View listing →'}
+                </Link>
+              </footer>
+            </article>
+          )
+        })}
+      </div>
+    )
+  }
+
   return (
     <>
       <section className="feature">
@@ -320,7 +552,7 @@ function Jobs() {
               {loading ? 'Loading...' : `${filtered.length.toLocaleString()} listings found`}
             </p>
           </div>
-          <Popover width={250} position="bottom-start" withArrow shadow="md" opened={popoverOpened} onChange={setPopoverOpened}>
+          <Popover width={280} position="bottom-start" withArrow shadow="md" opened={popoverOpened} onChange={setPopoverOpened} classNames={{ dropdown: 'health-popover' }}>
             <Popover.Target>
               <button className="health_btn" onClick={() => {
                 if (!popoverOpened) {
@@ -390,6 +622,20 @@ function Jobs() {
         <div className="results-header">
           <p className="result-count desktop-result-count">{loading ? 'Loading...' : `${filtered.length.toLocaleString()} listings found`}</p>
           <div className="results-controls">
+            <button
+              className={`sort_btn foryou-btn${forYouProfile ? ' foryou-btn-on' : ''}`}
+              onClick={() => setForYouOpen(true)}
+              title="Internships ranked against your For You preferences"
+            >
+              <SparkleIcon size={16} weight="fill" />
+              For You
+              {forYouMatches.length > 0 && (
+                <Badge size="xs" variant="filled" color="teal" className="filters-count">
+                  {forYouMatches.length >= 200 ? '200+' : forYouMatches.length}
+                </Badge>
+              )}
+            </button>
+
             <Popover opened={sortOpen} onChange={setSortOpen} width={180} position="bottom-end" withArrow shadow="md">
               <Popover.Target>
                 <button className="sort_btn" onClick={() => setSortOpen(o => !o)}>
@@ -418,9 +664,9 @@ function Jobs() {
               <Popover.Target>
                 <button className="sort_btn" onClick={() => setRoleOpen(o => !o)} title="Filter by role category">
                   Roles
-                  {categoryFilters.length > 0 && (
+                  {activeCategoryFilters.length > 0 && (
                     <Badge size="xs" variant="filled" color="teal" className="filters-count">
-                      {categoryFilters.length}
+                      {activeCategoryFilters.length}
                     </Badge>
                   )}
                   <span aria-hidden="true">▾</span>
@@ -429,14 +675,14 @@ function Jobs() {
               <Popover.Dropdown>
                 <div className="filter-option-list">
                   {categoryOptions.map(name => {
-                    const checked = categoryFilters.includes(name)
+                    const checked = activeCategoryFilters.includes(name)
                     return (
                       <label key={name} className="filter-option">
                         <input
                           type="checkbox"
                           name="role"
                           checked={checked}
-                          onChange={() => { setCategoryFilters(checked ? categoryFilters.filter(x => x !== name) : [...categoryFilters, name]); setPage(1) }}
+                          onChange={() => { setCategoryFilters(checked ? activeCategoryFilters.filter(x => x !== name) : [...activeCategoryFilters, name]); setPage(1) }}
                         />
                         {name}
                       </label>
@@ -479,11 +725,6 @@ function Jobs() {
                           type="checkbox"
                           checked={hideStale}
                           onChange={() => {
-                            try {
-                              localStorage.setItem('searchtern-hide-stale', hideStale ? '0' : '1')
-                            } catch {
-                              // Preference just won't survive the session.
-                            }
                             setHideStale(!hideStale)
                             setPage(1)
                           }}
@@ -554,11 +795,17 @@ function Jobs() {
                     <label className="filter-option">
                       <input
                         type="checkbox"
-                        checked={visaSponsorOnly}
+                        checked={visaSponsorActive}
+                        disabled={visaSponsorDataMissing}
                         onChange={() => { setVisaSponsorOnly(!visaSponsorOnly); setPage(1) }}
                       />
                       H-1B sponsor history
                     </label>
+                    {visaSponsorDataMissing && (
+                      <span role="status" className="filter-note">
+                        Sponsorship data isn't in this listings feed, so this filter is unavailable right now.
+                      </span>
+                    )}
                     <Select
                       placeholder="Any size"
                       size="xs"
@@ -579,132 +826,35 @@ function Jobs() {
                 </div>
               </Popover.Dropdown>
             </Popover>
+
+            <div className="view-toggle" role="radiogroup" aria-label="Listing layout">
+              {VIEW_MODES.map(mode => {
+                const isActive = viewMode === mode.value
+                return (
+                  <Tooltip
+                    key={mode.value}
+                    label={`${mode.label} — ${mode.hint}`}
+                    position="bottom"
+                    withArrow
+                    openDelay={120}
+                  >
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={isActive}
+                      aria-label={`${mode.label} — ${mode.hint}`}
+                      className={`sort_btn view_toggle_btn${isActive ? ' view_toggle_btn-active' : ''}`}
+                      onClick={() => changeView(mode.value)}
+                    >
+                      <mode.icon size={18} weight={isActive ? 'fill' : 'regular'} />
+                    </button>
+                  </Tooltip>
+                )
+              })}
+            </div>
           </div>
         </div>
-        <Table striped highlightOnHover mt="md">
-          <Table.Thead>
-            <Table.Tr>
-              <Table.Th>Company</Table.Th>
-              <Table.Th>Role</Table.Th>
-              <Table.Th>Location</Table.Th>
-              <Table.Th>Date</Table.Th>
-            </Table.Tr>
-          </Table.Thead>
-          <Table.Tbody>
-            {loading ? (
-              <Table.Tr>
-                <Table.Td colSpan={4} className="empty-state">Loading...</Table.Td>
-              </Table.Tr>
-            ) : paginated.length === 0 ? (
-              <Table.Tr>
-                <Table.Td colSpan={4} className="empty-state">No listings found!</Table.Td>
-              </Table.Tr>
-            ) : (
-              paginated.map(job => {
-                const stale = isStale(job)
-                const repost = (freshness.get(jobKey(job.company, job.role, job.location)) || 0) > 1
-                const rowKey = makeJobFingerprint(job.company, job.role, job.location)
-                const expanded = expandedKey === rowKey
-                const detail = detailCache[rowKey]
-                return (
-                  <Fragment key={job.id}>
-                    <Table.Tr
-                      className="job-row"
-                      style={{ opacity: stale ? 0.55 : 1 }}
-                      onClick={() => toggleExpand(job)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault()
-                          toggleExpand(job)
-                        }
-                      }}
-                      tabIndex={0}
-                      aria-expanded={expanded}
-                    >
-                      <Table.Td className="company-cell" data-label="Company">
-                        <BookmarkSimpleIcon
-                          size={25}
-                          className="bookmark-icon"
-                          weight={isJobTracked(job.company, job.role, job.location) ? "fill" : "regular"}
-                          color={isJobTracked(job.company, job.role, job.location) ? "var(--accent-color)" : "currentColor"}
-                          onClick={(e) => { e.stopPropagation(); toggleSave(job) }}
-                        />
-                        <div>
-                          <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                            <CompanyFavicon company={job.company} />
-                            {job.company}
-                          </span>
-                          {(stale || repost || job.visa_sponsor) && (
-                            <span style={{ display: 'flex', gap: 4, marginTop: 2 }}>
-                              {stale && <Badge size="xs" variant="light" color="gray">Likely filled</Badge>}
-                              {repost && <Badge size="xs" variant="light" color="yellow">Reposted</Badge>}
-                              {job.visa_sponsor && <Badge size="xs" variant="light" color="teal">H-1B sponsor</Badge>}
-                            </span>
-                          )}
-                        </div>
-                      </Table.Td>
-                      <Table.Td data-label="Role">
-                        <span className="apply-link">{job.role}</span>
-                      </Table.Td>
-                      <Table.Td data-label="Location">{trimLocations(job.location)}</Table.Td>
-                      <Table.Td data-label="Date">
-                        <span className="job-row-date">
-                          {formatRelativeDate(job.date)}
-                          <CaretDown size={12} weight="bold" className={`job-row-caret${expanded ? ' job-row-caret-open' : ''}`} />
-                        </span>
-                      </Table.Td>
-                    </Table.Tr>
-                    {expanded && (
-                      <Table.Tr className="job-detail-row">
-                        <Table.Td colSpan={4} className="job-detail-cell">
-                          <div className="inline-job-detail">
-                            <div className="inline-job-detail-header">
-                              <span className="inline-job-detail-title">Quick glance</span>
-                              <a
-                                href={job.link}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="inline-job-detail-apply"
-                                onClick={e => e.stopPropagation()}
-                              >
-                                Apply <ArrowSquareOut size={14} weight="bold" />
-                              </a>
-                            </div>
-                            {!detail || detail.status === 'loading' ? (
-                              <p className="inline-job-detail-body inline-job-detail-muted">Loading details...</p>
-                            ) : detail.status === 'error' || !detail.description ? (
-                              <p className="inline-job-detail-body inline-job-detail-muted">No description provided for this listing — check the full listing for details.</p>
-                            ) : (() => {
-                              const sections = parseJobDescription(detail.description)
-                              if (sections.length === 0) {
-                                return <p className="inline-job-detail-body">{clampPreview(detail.description)}</p>
-                              }
-                              return (
-                                <div className="inline-job-detail-sections">
-                                  {sections.map(section => (
-                                    <div key={section.label} className="inline-job-detail-section">
-                                      <span className="inline-job-detail-section-label">{section.label}</span>
-                                      <ul className="inline-job-detail-list">
-                                        {section.items.map((item, i) => <li key={i}>{item}</li>)}
-                                      </ul>
-                                    </div>
-                                  ))}
-                                </div>
-                              )
-                            })()}
-                            <Link to={`/jobs/${job.id}`} className="inline-job-detail-link" onClick={e => e.stopPropagation()}>
-                              View full listing →
-                            </Link>
-                          </div>
-                        </Table.Td>
-                      </Table.Tr>
-                    )}
-                  </Fragment>
-                )
-              })
-            )}
-          </Table.Tbody>
-        </Table>
+        {renderCardViews()}
 
         <Pagination
           total={totalPages}
@@ -713,6 +863,13 @@ function Jobs() {
           mt="md"
         />
       </section>
+
+      <ForYouDrawer
+        opened={forYouOpen}
+        onClose={() => setForYouOpen(false)}
+        matches={forYouMatches}
+        loading={loading}
+      />
     </>
   )
 }

@@ -106,9 +106,23 @@ class MemoryFixTests(unittest.TestCase):
                 scraper._update_database()
         self.assertTrue(connection.closed)
 
-    def test_list_projection_omits_descriptions(self):
-        self.assertNotIn("description", read_db._JOB_LIST_COLUMNS)
+    def test_list_projection_reports_overview_without_shipping_description(self):
+        # The feed needs to know whether a listing has an overview, but must not
+        # carry the description text: it is projected only as a boolean flag.
+        self.assertIn("has_overview", read_db._JOB_LIST_COLUMNS)
+        self.assertIn("visa_sponsor", read_db._JOB_LIST_COLUMNS)
         self.assertIn("company", read_db._JOB_LIST_COLUMNS)
+        self.assertNotRegex(read_db._JOB_LIST_COLUMNS, r"(?:^|,)s*descriptions*(?:,|$)")
+
+    def test_recent_endpoint_preserves_sponsorship_flag(self):
+        client = TestClient(api.app, raise_server_exceptions=False)
+        with patch.object(read_db, "recent_internships", return_value=[
+            {"id": 123, "company": "Example", "visa_sponsor": True, "has_overview": True}
+        ]):
+            response = client.get("/recent")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIs(response.json()["result"][0]["visa_sponsor"], True)
 
     def test_startup_does_not_scrape(self):
         calls = []
@@ -123,6 +137,61 @@ class MemoryFixTests(unittest.TestCase):
         finally:
             api.scraper.update_database = original
         self.assertEqual(calls, [])
+
+
+class WriteAmplificationTests(unittest.TestCase):
+    def test_upsert_only_touches_changed_rows(self):
+        sql = scraper._UPSERT_SQL
+        self.assertIn("DO UPDATE", sql)
+        self.assertIn("IS DISTINCT FROM", sql)
+        self.assertIn("last_seen_at = EXCLUDED.last_seen_at", sql)
+
+    def test_closures_use_the_current_run_keyset(self):
+        sql = scraper._PRUNE_MISSING_SQL
+        self.assertIn("scrape_seen", sql)
+        self.assertNotIn("last_seen_at <", sql)
+
+
+class RunMarkerTests(unittest.TestCase):
+    def test_last_scrape_at_prefers_the_run_marker(self):
+        marker = object()
+
+        class FakeReadCursor:
+            def __init__(self):
+                self.query = ""
+                self.row = (marker,)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def execute(self, query, params=None):
+                self.query = query
+
+            def fetchone(self):
+                return self.row
+
+        class FakeReadConnection:
+            def __init__(self):
+                self.cursor_obj = FakeReadCursor()
+                self.closed = False
+
+            def cursor(self):
+                return self.cursor_obj
+
+            def rollback(self):
+                pass
+
+            def close(self):
+                self.closed = True
+
+        connection = FakeReadConnection()
+        with patch.object(read_db, "get_conn", return_value=connection):
+            self.assertIs(read_db.last_scrape_at(), marker)
+        self.assertIn("scrape_runs", connection.cursor_obj.query)
+        self.assertTrue(connection.closed)
 
 
 class SearchTernFeedTests(unittest.TestCase):
