@@ -10,7 +10,6 @@ from apscheduler.triggers.cron import CronTrigger
 from dotenv import load_dotenv
 import threading
 import time
-import subprocess
 import sys
 import logging
 import re
@@ -21,6 +20,7 @@ from urllib.parse import quote_plus, quote
 
 sys.path.insert(0, str(Path(__file__).parent))
 import scraper
+import ingest
 import read_db
 import foryou
 import dataset_payload
@@ -158,23 +158,46 @@ def get_agent_identity(authorization: str = Header(None)):
 
 logger = logging.getLogger(__name__)
 
-def run_scrape():
-    return subprocess.run(
-        [sys.executable, str(Path(__file__).with_name("scraper.py"))],
-        check=False,
-        timeout=1800,
-    )
+def run_ingest() -> dict:
+    """The one publication path: download, stage, gate, publish the feed.
 
-def scheduled_scrape():
+    Shared by the hourly scheduler and POST /update so neither can reach the
+    legacy scraper, which wrote into ``internships`` directly and recorded no
+    feed run — the reason a dead pipeline could still look like a working one.
+
+    Raises ``ingest.IngestBusy`` when another process holds the advisory lock
+    and ``ingest.IngestError`` when the feed fails a gate or cannot be read.
+    """
+    return ingest.ingest(publish=True)
+
+def refresh_after_publication() -> None:
+    """Drop the listing cache so the next request reads the new generation.
+
+    Ingestion publishes from its own connection, outside this process's pool,
+    so without this the API keeps serving the pre-publication snapshot until
+    the cache TTL expires.
+    """
+    read_db.invalidate_cache()
+
+def scheduled_ingest():
     try:
-        result = run_scrape()
-        if result.returncode != 0:
-            logger.error(f"Scheduler: scrape failed with exit code {result.returncode}")
-            return
-        read_db.invalidate_cache()
-        logger.info("Scheduler: scrape complete")
+        report = run_ingest()
+    except ingest.IngestBusy:
+        # Another worker, instance, or a manual /update already holds the lock.
+        logger.info("Scheduler: an ingestion run is already in progress; skipping")
+        return
     except Exception as e:
-        logger.error(f"Scheduler: scrape failed — {e}")
+        # Never fall back to the legacy scraper: an unsafe feed must stay a
+        # failed run in listing_feed_runs and in /health, not a silent success.
+        logger.error(f"Scheduler: ingestion failed — {e}", exc_info=True)
+        return
+    if report.get("status") != "published":
+        logger.info(f"Scheduler: nothing published ({report.get('status')})")
+        return
+    refresh_after_publication()
+    logger.info(
+        f"Scheduler: published {report.get('published')} listings (run {report.get('run_id')})"
+    )
 
 def scheduled_digest():
     try:
@@ -184,14 +207,33 @@ def scheduled_digest():
 
 scheduler = BackgroundScheduler()
 
+def register_jobs() -> None:
+    """Attach the periodic jobs once, before the scheduler starts.
+
+    ``replace_existing`` only replaces a job already in a jobstore, and a
+    scheduler that has not started parks new jobs in a pending list, so
+    registering twice would otherwise run ingestion twice per hour. Checking
+    the ids first makes the call idempotent, including after a shutdown that
+    emptied the jobstore.
+    """
+    existing = {job.id for job in scheduler.get_jobs()}
+    if "ingest" not in existing:
+        scheduler.add_job(scheduled_ingest, CronTrigger(minute=0), id="ingest")
+    if "digest" not in existing:
+        # 14:20 UTC ≈ 9–10am US Eastern; offset from :00 so it reads a finished publish.
+        scheduler.add_job(scheduled_digest, CronTrigger(hour=14, minute=20), id="digest")
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    scheduler.add_job(scheduled_scrape, CronTrigger(minute=0))
-    # 14:20 UTC ≈ 9–10am US Eastern; offset from :00 so it reads a finished scrape.
-    scheduler.add_job(scheduled_digest, CronTrigger(hour=14, minute=20))
-    scheduler.start()
-    yield
-    scheduler.shutdown()
+    # Jobs are registered only here, so imports and restarts cannot fire a
+    # publication before the app is ready to serve the dataset it produces.
+    register_jobs()
+    if not scheduler.running:
+        scheduler.start()
+    try:
+        yield
+    finally:
+        scheduler.shutdown()
 
 # This connects the backend to the frontend using FastAPI
 # http://localhost:8000/ by default
@@ -286,13 +328,21 @@ def sources(request: Request):
     return result
 
 #Update DataBase
+# Same canonical pipeline as the scheduler. The response shape is unchanged for
+# the deployed frontend; a run that is already in flight answers 409 instead of
+# queueing a second publication behind it.
 @app.post("/update")
 @limiter.limit("5/minute")
 def update_base(request: Request, verified=Depends(verify_key)):
-    result = run_scrape()
-    if result.returncode != 0:
-        raise HTTPException(status_code=500, detail="Scrape failed.")
-    read_db.invalidate_cache()
+    try:
+        report = run_ingest()
+    except ingest.IngestBusy as exc:
+        raise HTTPException(status_code=409, detail="An update is already running.") from exc
+    except Exception as exc:
+        logger.error(f"update: ingestion failed — {exc}")
+        raise HTTPException(status_code=500, detail="Scrape failed.") from exc
+    if report.get("status") == "published":
+        refresh_after_publication()
     return {"result": read_db.recent_internships()}
 
 #Search recent internships
