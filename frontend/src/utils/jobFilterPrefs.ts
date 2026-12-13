@@ -2,7 +2,7 @@ import type { User } from '@supabase/supabase-js'
 import { supabase } from '../lib/supabase'
 
 /**
- * Saved filter/sort settings for the Internships page.
+ * Saved filter/sort settings for the Listings page.
  *
  * Guests keep them in localStorage. Signed-in users also get a copy in their
  * Supabase user_metadata, so the settings follow them across devices without
@@ -36,6 +36,9 @@ export const DEFAULT_JOB_FILTERS: JobFilterPrefs = {
 }
 
 const LS_KEY = 'searchtern-job-filters'
+// Whose filters are in LS_KEY. A device copy left behind by one account is not
+// pushed into the next account's metadata; it only seeds guests and its owner.
+const LS_OWNER_KEY = 'searchtern-job-filters-owner'
 // Before this module, only "hide stale" was remembered, under its own key.
 const LEGACY_HIDE_STALE_KEY = 'searchtern-hide-stale'
 const META_KEY = 'jobFilters'
@@ -89,12 +92,26 @@ export function loadLocalJobFilters(): JobFilterPrefs {
   }
 }
 
-export function saveLocalJobFilters(prefs: JobFilterPrefs): void {
+export function saveLocalJobFilters(prefs: JobFilterPrefs, owner?: string | null): void {
   try {
     localStorage.setItem(LS_KEY, JSON.stringify(prefs))
+    // Signing out must not re-label the account's copy as a guest's: the next
+    // account to sign in on this device would then adopt it as its own.
+    const existing = localStorage.getItem(LS_OWNER_KEY)
+    if (owner) localStorage.setItem(LS_OWNER_KEY, owner)
+    else if (!existing) localStorage.setItem(LS_OWNER_KEY, 'guest')
     localStorage.removeItem(LEGACY_HIDE_STALE_KEY)
   } catch {
     // Preferences just won't survive the session.
+  }
+}
+
+/** user id that saved the device copy, 'guest', or null for legacy entries. */
+export function localJobFiltersOwner(): string | null {
+  try {
+    return localStorage.getItem(LS_OWNER_KEY)
+  } catch {
+    return null
   }
 }
 

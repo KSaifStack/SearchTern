@@ -153,6 +153,21 @@
 .agent-reject:hover { background: #f6d8d4; }
 .agent-approve:disabled, .agent-reject:disabled { opacity: 0.5; cursor: not-allowed; }
 
+/* Legacy apply proposals: dismiss is the only action offered. */
+.agent-dismiss {
+    border: 1px solid var(--border, #dee2e6);
+    border-radius: 8px;
+    background: transparent;
+    color: var(--text-light, #495057);
+    font-size: 0.75rem;
+    font-weight: 700;
+    padding: 7px 10px;
+    cursor: pointer;
+    white-space: nowrap;
+}
+.agent-dismiss:hover:not(:disabled) { background: rgba(0, 0, 0, 0.06); }
+.agent-dismiss:disabled { opacity: 0.5; cursor: not-allowed; }
+
 /* Floating button */
 .agent-fab {
     position: relative;

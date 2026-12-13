@@ -1,9 +1,13 @@
-# foryou.py — "For You" daily match email.
+# foryou.py — "For You" match email.
 #
 # The frontend stores the full onboarding profile in Supabase user_metadata and
 # only sends the matching fields here (roles, job types, metros, remote, work
-# auth, daily count). Once a day, each opted-in user gets their top unsent
+# auth, match count). Every 72 hours, each opted-in user gets their top unsent
 # matches — 1 to 5, chosen by the user, 5 by default.
+#
+# Delivery is claimed in Postgres (foryou_digest_claims) rather than in process
+# memory, so two backend replicas running the job at the same time send one
+# email for a user, not two.
 #
 # ROLE_OPTIONS / METROS / score_job mirror frontend/src/utils/forYou.ts.
 # Keep them in sync so the email picks what the For You page ranks first.
@@ -13,6 +17,7 @@ import os
 import re
 import secrets
 import smtplib
+from datetime import datetime, timezone
 from email.message import EmailMessage
 from threading import Lock
 from time import time
@@ -28,14 +33,31 @@ SMTP_PORT = int(os.environ.get("SMTP_PORT") or 587)
 SMTP_USER = os.environ.get("SMTP_USER")
 SMTP_PASSWORD = os.environ.get("SMTP_PASSWORD")
 DIGEST_FROM = os.environ.get("DIGEST_FROM") or SMTP_USER
+# Replies go to a real inbox, not the sending subdomain.
+REPLY_TO = os.environ.get("DIGEST_REPLY_TO") or "support@searchtern.net"
 SITE_URL = (os.environ.get("PUBLIC_SITE_URL") or "https://searchtern.net").rstrip("/")
 API_URL = (os.environ.get("PUBLIC_API_URL") or "https://api.searchtern.net").rstrip("/")
 
-# A user is due again once this long has passed, so a slow run or a restart
-# near the scheduled time never produces two emails in one day.
-_RESEND_AFTER = "20 hours"
+# A user is due again once this long has passed. Three days, not one: a daily
+# send rarely had more than one or two unsent matches in it, and the shorter
+# window also raised the volume past what a small email plan allows.
+_RESEND_AFTER = os.environ.get("DIGEST_INTERVAL") or "72 hours"
 
-# Matches per daily email. The user picks a number in this range; the profile
+# Send and claim rows older than this are pruned on each run. Listings are only
+# ingested while they are under 90 days old, so a `foryou_sent` row that old can
+# never block a listing that is still in the feed.
+_RETENTION = os.environ.get("DIGEST_RETENTION") or "90 days"
+
+# A worker that dies mid-send leaves its claim in `sending`. Another worker may
+# take the claim over after this long, which is also the window in which a crash
+# right after the provider accepted the message could repeat one email.
+_CLAIM_LEASE = os.environ.get("DIGEST_CLAIM_LEASE") or "1 hour"
+
+# Sentinel period for a user who has never been sent a digest. It is a real
+# timestamp so it can be part of the claims primary key.
+_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+
+# Matches per email. The user picks a number in this range; the profile
 # stores it, and it is re-clamped here because the value comes from the browser.
 DAILY_MIN = 1
 DAILY_MAX = 5
@@ -271,9 +293,24 @@ def ensure_tables():
                         PRIMARY KEY (user_id, fingerprint)
                     )
                 """)
+                # One row per user per digest window. The primary key is what
+                # makes delivery single-winner across replicas; `sending` is a
+                # lease that a crashed worker eventually loses.
+                cur.execute("""
+                    CREATE TABLE IF NOT EXISTS foryou_digest_claims (
+                        user_id TEXT NOT NULL,
+                        period_start TIMESTAMPTZ NOT NULL,
+                        status TEXT NOT NULL DEFAULT 'sending',
+                        claim_token TEXT NOT NULL,
+                        error TEXT,
+                        claimed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                        finished_at TIMESTAMPTZ,
+                        PRIMARY KEY (user_id, period_start)
+                    )
+                """)
                 # Backend-only tables: RLS on with no policies keeps PostgREST
                 # (anon/authenticated) out, same as the agent tables.
-                for t in ("foryou_profiles", "foryou_sent"):
+                for t in ("foryou_profiles", "foryou_sent", "foryou_digest_claims"):
                     cur.execute(
                         "SELECT c.relrowsecurity FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
                         "WHERE n.nspname = 'public' AND c.relname = %s",
@@ -330,8 +367,27 @@ def unsubscribe(token):
 
 # ── Sending ──────────────────────────────────────────────────────────────────
 
+def smtp_problem():
+    """Why mail cannot be delivered right now, or "" when it can."""
+    if not SMTP_HOST:
+        return "SMTP_HOST is not set"
+    if not DIGEST_FROM:
+        return "DIGEST_FROM is not set"
+    if SMTP_USER and not SMTP_PASSWORD:
+        return "SMTP_PASSWORD is not set"
+    return ""
+
+
 def smtp_configured():
-    return bool(SMTP_HOST and DIGEST_FROM)
+    return not smtp_problem()
+
+
+def _redact(text):
+    """Strip anything credential-shaped before it reaches a log line."""
+    text = str(text or "")
+    if SMTP_PASSWORD and len(SMTP_PASSWORD) >= 4:
+        text = text.replace(SMTP_PASSWORD, "***")
+    return re.sub(r"(?i)\b(pass(?:word|wd)?)\s*[=:]\s*\S+", r"\1=***", text)
 
 
 def _job_url(job):
@@ -344,14 +400,14 @@ def render_email(matches, unsubscribe_token):
     unsub_url = f"{API_URL}/foryou/unsubscribe?token={unsubscribe_token}"
     count = len(matches)
     subject = (
-        f"Your SearchTern match today: {matches[0][0].get('company')}"
+        f"New SearchTern match: {matches[0][0].get('company')}"
         if count == 1
         else f"{count} new SearchTern matches for you"
     )
     intro = (
-        "Here's today's best match for you:"
+        "Here's the match we found for you this week:"
         if count == 1
-        else f"Here are your top {count} matches today:"
+        else f"Here are your top {count} matches from the last few days:"
     )
     text_parts = [intro, ""]
     cards = []
@@ -383,7 +439,7 @@ def render_email(matches, unsubscribe_token):
   <p>{intro}</p>
 {chr(10).join(cards)}
   <p style="font-size:12px;color:#5e6c84;margin-top:20px">
-    You're getting this because you turned on daily matches.
+    You're getting this because you turned on match emails (about every 3 days).
     <a href="{e(SITE_URL)}/for-you" style="color:#2d7a4f">Change preferences</a> ·
     <a href="{e(unsub_url)}" style="color:#2d7a4f">Unsubscribe</a>
   </p>
@@ -392,13 +448,26 @@ def render_email(matches, unsubscribe_token):
 
 
 def _send(to, subject, text, body, unsub_url):
+    problem = smtp_problem()
+    if problem:
+        # Never fall back to an unauthenticated relay. Raising keeps the user due
+        # so the next run retries once the configuration is fixed.
+        raise RuntimeError(f"SMTP not configured: {problem}")
     msg = EmailMessage()
     msg["From"] = DIGEST_FROM
     msg["To"] = to
+    msg["Reply-To"] = REPLY_TO
     msg["Subject"] = subject
     msg["List-Unsubscribe"] = f"<{unsub_url}>"
     msg.set_content(text)
     msg.add_alternative(body, subtype="html")
+    # 465 is implicit TLS; 587 (and anything else) upgrades with STARTTLS.
+    if SMTP_PORT == 465:
+        with smtplib.SMTP_SSL(SMTP_HOST, SMTP_PORT, timeout=30) as s:
+            if SMTP_USER:
+                s.login(SMTP_USER, SMTP_PASSWORD or "")
+            s.send_message(msg)
+        return
     with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=30) as s:
         s.starttls()
         if SMTP_USER:
@@ -406,60 +475,165 @@ def _send(to, subject, text, body, unsub_url):
         s.send_message(msg)
 
 
+# ── Cross-replica delivery claims ────────────────────────────────────────────
+
+# Insert-or-take-over in one statement. A second worker in the same window gets
+# no row back (the WHERE clause fails) and therefore skips the user.
+#
+# `skipped` must be reclaimable: it means "checked this window, had nothing worth
+# sending". Without that clause a user who had no matches once would hold a
+# non-reclaimable claim keyed on their unchanged last_sent_at and stay blocked
+# until retention pruned it, even after new matches appeared.
+_CLAIM_SQL = """
+    INSERT INTO foryou_digest_claims (user_id, period_start, status, claim_token)
+    VALUES (%s, %s, 'sending', %s)
+    ON CONFLICT (user_id, period_start) DO UPDATE SET
+        status = 'sending',
+        claim_token = EXCLUDED.claim_token,
+        claimed_at = now(),
+        finished_at = NULL,
+        error = NULL
+    WHERE foryou_digest_claims.status IN ('failed', 'skipped')
+       OR (foryou_digest_claims.status = 'sending'
+           AND foryou_digest_claims.claimed_at < now() - %s::interval)
+    RETURNING user_id
+"""
+
+_DUE_SQL = """
+    SELECT user_id, email, prefs, unsubscribe_token, last_sent_at
+    FROM foryou_profiles
+    WHERE opt_in AND (last_sent_at IS NULL OR last_sent_at < now() - %s::interval)
+"""
+
+
+def claim_digest(conn, user_id, period_start, claim_token):
+    """Atomically claim one user's digest window. True for exactly one worker.
+
+    `period_start` is the profile's `last_sent_at`, so every worker that reads
+    the same due user derives the same key; the primary key lets one through.
+    """
+    with conn.cursor() as cur:
+        cur.execute(_CLAIM_SQL, (user_id, period_start, claim_token, _CLAIM_LEASE))
+        won = cur.fetchone() is not None
+    conn.commit()
+    return won
+
+
+def finish_claim(conn, user_id, period_start, claim_token, status, error=None):
+    """Close a claim. Only the worker holding the token can close it."""
+    with conn.cursor() as cur:
+        cur.execute(
+            "UPDATE foryou_digest_claims SET status = %s, finished_at = now(), error = %s "
+            "WHERE user_id = %s AND period_start = %s AND claim_token = %s",
+            (status, (error or "")[:500] or None, user_id, period_start, claim_token),
+        )
+    conn.commit()
+
+
+def cleanup_retention(conn=None):
+    """Prune old send and claim rows. Safe to run repeatedly, from any worker.
+
+    Active (`sending`) claims are never deleted, so cleanup cannot free a window
+    that another worker is delivering right now.
+    """
+    own = conn is None
+    if own:
+        ensure_tables()
+        conn = read_db.get_conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM foryou_sent WHERE sent_at < now() - %s::interval", (_RETENTION,))
+            sent_deleted = cur.rowcount
+            cur.execute(
+                "DELETE FROM foryou_digest_claims WHERE status <> 'sending' "
+                "AND claimed_at < now() - %s::interval",
+                (_RETENTION,),
+            )
+            claims_deleted = cur.rowcount
+        conn.commit()
+        return {"sent": sent_deleted, "claims": claims_deleted}
+    finally:
+        if own:
+            conn.close()
+
+
 _run_lock = Lock()
 
 
+def _deliver_one(row, jobs):
+    """Claim and send one user's digest. Returns sent | no_match | failed |
+    claimed_elsewhere."""
+    conn = read_db.get_conn()
+    try:
+        period = row["last_sent_at"] or _EPOCH
+        token = secrets.token_hex(8)
+        if not claim_digest(conn, row["user_id"], period, token):
+            return "claimed_elsewhere"
+        with conn.cursor() as cur:
+            cur.execute("SELECT fingerprint FROM foryou_sent WHERE user_id = %s", (row["user_id"],))
+            already = {r[0] for r in cur.fetchall()}
+        prefs = sanitize_prefs(row["prefs"])
+        matches = best_matches(jobs, prefs, already, prefs["dailyCount"])
+        if not matches:
+            finish_claim(conn, row["user_id"], period, token, "skipped")
+            return "no_match"
+        try:
+            _send(row["email"], *render_email(matches, row["unsubscribe_token"]))
+        except Exception as e:
+            detail = _redact(e)
+            logger.error("For You digest: send to user %s failed: %s", row["user_id"], detail)
+            # last_sent_at is untouched, so the user stays due and retries later.
+            finish_claim(conn, row["user_id"], period, token, "failed", detail)
+            return "failed"
+        with conn.cursor() as cur:
+            cur.executemany(
+                "INSERT INTO foryou_sent (user_id, fingerprint) VALUES (%s, %s) ON CONFLICT DO NOTHING",
+                [(row["user_id"], fingerprint(job)) for job, _ in matches],
+            )
+            cur.execute("UPDATE foryou_profiles SET last_sent_at = now() WHERE user_id = %s", (row["user_id"],))
+            cur.execute(
+                "UPDATE foryou_digest_claims SET status = 'sent', finished_at = now() "
+                "WHERE user_id = %s AND period_start = %s AND claim_token = %s",
+                (row["user_id"], period, token),
+            )
+        conn.commit()
+        return "sent"
+    finally:
+        conn.close()
+
+
 def send_daily_digests():
-    """Email each due, opted-in user their top unsent matches. Returns a summary."""
+    """Email every due, opted-in user their top unsent matches.
+
+    Each user is due once 72 hours have passed since their last successful send.
+    """
     if not smtp_configured():
-        logger.info("For You digest: SMTP not configured, skipping")
-        return {"skipped": "smtp not configured"}
+        reason = smtp_problem()
+        logger.info("For You digest: SMTP not configured (%s), skipping", reason)
+        return {"skipped": "smtp not configured", "reason": reason}
     if not _run_lock.acquire(blocking=False):
+        # Cheap guard for this process; correctness comes from the DB claims.
         return {"skipped": "already running"}
     try:
         ensure_tables()
+        pruned = cleanup_retention()
         conn = read_db.get_conn()
         try:
             with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-                cur.execute(
-                    "SELECT user_id, email, prefs, unsubscribe_token FROM foryou_profiles "
-                    "WHERE opt_in AND (last_sent_at IS NULL OR last_sent_at < now() - %s::interval)",
-                    (_RESEND_AFTER,),
-                )
+                cur.execute(_DUE_SQL, (_RESEND_AFTER,))
                 due = cur.fetchall()
         finally:
             conn.close()
 
         jobs = read_db.recent_internships()
-        sent = no_match = failed = 0
+        counts = {"sent": 0, "no_match": 0, "failed": 0, "claimed_elsewhere": 0}
         for row in due:
-            conn = read_db.get_conn()
             try:
-                with conn.cursor() as cur:
-                    cur.execute("SELECT fingerprint FROM foryou_sent WHERE user_id = %s", (row["user_id"],))
-                    already = {r[0] for r in cur.fetchall()}
-                prefs = sanitize_prefs(row["prefs"])
-                matches = best_matches(jobs, prefs, already, prefs["dailyCount"])
-                if not matches:
-                    no_match += 1
-                    continue
-                try:
-                    _send(row["email"], *render_email(matches, row["unsubscribe_token"]))
-                except Exception as e:
-                    failed += 1
-                    logger.error(f"For You digest: send to user {row['user_id']} failed: {e}")
-                    continue
-                with conn.cursor() as cur:
-                    cur.executemany(
-                        "INSERT INTO foryou_sent (user_id, fingerprint) VALUES (%s, %s) ON CONFLICT DO NOTHING",
-                        [(row["user_id"], fingerprint(job)) for job, _ in matches],
-                    )
-                    cur.execute("UPDATE foryou_profiles SET last_sent_at = now() WHERE user_id = %s", (row["user_id"],))
-                conn.commit()
-                sent += 1
-            finally:
-                conn.close()
-        summary = {"due": len(due), "sent": sent, "no_match": no_match, "failed": failed}
+                counts[_deliver_one(row, jobs)] += 1
+            except Exception as e:
+                counts["failed"] += 1
+                logger.error("For You digest: user %s errored: %s", row.get("user_id"), _redact(e))
+        summary = {"due": len(due), **counts, "pruned": pruned}
         logger.info(f"For You digest: {summary}")
         return summary
     finally:

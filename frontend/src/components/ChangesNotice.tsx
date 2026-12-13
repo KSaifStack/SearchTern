@@ -28,7 +28,10 @@ export default function ChangesNotice() {
         } catch {
             /* private mode — fine to show it again */
         }
-        setOpen(true)
+        // Deferred out of the effect body so the open state doesn't cascade a
+        // render back into this commit.
+        const id = window.setTimeout(() => setOpen(true), 0)
+        return () => window.clearTimeout(id)
     }, [loading, user])
 
     if (!open) return null
@@ -43,7 +46,7 @@ export default function ChangesNotice() {
                     <span className="changes-sub">has expanded</span>
                 </h2>
                 <p className="changes-body">
-                    SearchTern now lives at <strong>searchtern.net</strong> and covers internships
+                    SearchTern now lives at <strong>searchtern.net</strong> and covers listings
                     across every field, from data and hardware to finance and design.
                 </p>
                 <button className="changes-btn" onClick={() => setOpen(false)}>Got it</button>

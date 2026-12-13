@@ -1,4 +1,5 @@
 import { Link } from "react-router-dom"
+import { KOFI_URL } from "../utils/support"
 import "../styles/SiteFooter.css"
 
 function SiteFooter() {
@@ -10,6 +11,10 @@ function SiteFooter() {
                     <a href="https://github.com/KSaifStack/SearchTern" target="_blank" rel="noopener noreferrer">
                         GitHub
                     </a>
+                    {/* Hidden until utils/support.ts holds a real, working page. */}
+                    {KOFI_URL && (
+                        <a href={KOFI_URL} target="_blank" rel="noopener noreferrer">Support on Ko-fi</a>
+                    )}
                     <Link to="/privacy">Privacy Policy</Link>
                 </nav>
             </div>

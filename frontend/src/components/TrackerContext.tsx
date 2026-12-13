@@ -1,9 +1,10 @@
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { Modal, Text } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
 import { makeJobFingerprint } from '../utils/jobFingerprint';
 import { supabase } from '../lib/supabase';
 import { useAuth } from './AuthContext';
+import { TrackerContext } from './useTracker';
 
 export type JobStatus = 'Saved' | 'Applied' | 'Interview' | 'Offer' | 'Rejected';
 
@@ -30,26 +31,14 @@ export interface ActivityEvent {
     timestamp: string;
 }
 
-interface TrackerContextType {
-    trackedJobs: TrackedJob[];
-    activityLog: ActivityEvent[];
-    syncing: boolean;
-    /**
-     * Add a job to the tracker. The stable fingerprint id is computed
-     * internally from company + role + location — do NOT pass a DB id.
-     */
-    addJob: (job: Omit<TrackedJob, 'id' | 'status' | 'dateAdded'>, status?: JobStatus) => void;
-    updateJobStatus: (id: string, newStatus: JobStatus) => void;
-    editJob: (id: string, updatedFields: Partial<TrackedJob>) => void;
-    removeJob: (id: string) => void;
-    /** Returns true if a job with the same company+role+location fingerprint is tracked. */
-    isJobTracked: (company: string, role: string, location: string) => boolean;
-}
-
-const TrackerContext = createContext<TrackerContextType | undefined>(undefined);
-
 const LS_JOBS = 'searchtern_tracker_v2';
 const LS_ACTIVITY = 'searchtern_activity';
+
+// Saved jobs belong to an identity, not to the browser. The bare keys are the
+// guest (device) copy; a signed-in user gets `…::<user id>`. Sharing one key
+// meant the previous account's rows survived sign-out, so the next account was
+// offered them in the merge prompt and could write them into its own tracker.
+const scopedKey = (base: string, userId: string | null) => (userId ? `${base}::${userId}` : base);
 
 function loadLocal<T>(key: string, fallback: T): T {
     try {
@@ -109,20 +98,34 @@ export const TrackerProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const [syncing, setSyncing] = useState(false);
     const [pendingMerge, setPendingMerge] = useState<{ local: TrackedJob[], cloud: TrackedJob[], userId: string } | null>(null);
 
-    // fetchFromSupabase runs on a 15s poll and must not be rebuilt when the job
-    // list changes, or the poll effect would restart on every edit. A ref gives
-    // it the current list without making it a dependency.
-    const jobsRef = React.useRef(trackedJobs);
-    useEffect(() => { jobsRef.current = trackedJobs; }, [trackedJobs]);
+    // Which identity the loaded state belongs to. Swapped during render (like
+    // Jobs' filter hydration) so no effect ever writes one account's rows into
+    // another account's storage.
+    const [ownerId, setOwnerId] = useState<string | null>(null);
+    const currentOwner = user?.id ?? null;
+    if (currentOwner !== ownerId) {
+        setOwnerId(currentOwner);
+        setTrackedJobs(loadLocal<TrackedJob[]>(scopedKey(LS_JOBS, currentOwner), []));
+        setActivityLog(loadLocal<ActivityEvent[]>(scopedKey(LS_ACTIVITY, currentOwner), []));
+        setPendingMerge(null);
+    }
 
-    // ── Persist to localStorage whenever jobs change (guest fallback) ──────────
+    // ── Persist to this identity's localStorage copy (guest or per-account) ───
     useEffect(() => {
-        localStorage.setItem(LS_JOBS, JSON.stringify(trackedJobs));
-    }, [trackedJobs]);
+        try {
+            localStorage.setItem(scopedKey(LS_JOBS, ownerId), JSON.stringify(trackedJobs));
+        } catch {
+            // Private mode / quota: the session still works, it just won't persist.
+        }
+    }, [trackedJobs, ownerId]);
 
     useEffect(() => {
-        localStorage.setItem(LS_ACTIVITY, JSON.stringify(activityLog));
-    }, [activityLog]);
+        try {
+            localStorage.setItem(scopedKey(LS_ACTIVITY, ownerId), JSON.stringify(activityLog));
+        } catch {
+            // Ignore, same as above.
+        }
+    }, [activityLog, ownerId]);
 
     // ── Fetch all jobs from Supabase when user logs in ─────────────────────────
     const fetchFromSupabase = useCallback(async (userId: string) => {
@@ -140,12 +143,12 @@ export const TrackerProvider: React.FC<{ children: React.ReactNode }> = ({ child
         if (data) {
             const cloudJobs = (data as DbRow[]).map(dbRowToJob);
 
-            // Merge logic: Check if there are local-only jobs
+            // Merge logic: only jobs saved on this device while signed OUT may
+            // be offered to the account — they are the guest cache, which is
+            // the only place an anonymous session can write. In-memory rows
+            // belong to the signed-in account, so they are never candidates.
             const cloudIds = new Set(cloudJobs.map(j => j.id));
-            // Read the current list rather than filtering inside the updater:
-            // updaters must stay pure, and calling setPendingMerge from one
-            // fires that side effect twice under StrictMode.
-            const localOnly = jobsRef.current.filter(j => !cloudIds.has(j.id));
+            const localOnly = loadLocal<TrackedJob[]>(LS_JOBS, []).filter(j => !cloudIds.has(j.id));
             if (localOnly.length > 0) {
                 // Instead of automatic upload, ask the user
                 setPendingMerge({ local: localOnly, cloud: cloudJobs, userId });
@@ -158,11 +161,12 @@ export const TrackerProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     useEffect(() => {
         if (user?.id) {
-            fetchFromSupabase(user.id);
-        } else {
-            // Clear pending merge if the user logs out during the prompt
-            setPendingMerge(null);
+            // Off the effect's synchronous path: fetchFromSupabase flips the
+            // syncing flag, and doing that during the commit cascades renders.
+            queueMicrotask(() => void fetchFromSupabase(user.id));
         }
+        // Signing out is handled by the identity swap above, which clears the
+        // prompt during render; the modal is also gated on `user` below.
     }, [user?.id, fetchFromSupabase]);
 
     // Poll for external changes (agent auto-apply, other devices) so the board
@@ -184,6 +188,22 @@ export const TrackerProvider: React.FC<{ children: React.ReactNode }> = ({ child
         };
     }, [user?.id, pendingMerge, fetchFromSupabase]);
 
+    /** Drop the guest rows that were just merged/discarded so no later account
+     *  on this browser is offered them again. */
+    const forgetGuestRows = (ids: Set<string> | null) => {
+        try {
+            if (ids === null) {
+                localStorage.removeItem(LS_JOBS);
+                return;
+            }
+            const left = loadLocal<TrackedJob[]>(LS_JOBS, []).filter(j => !ids.has(j.id));
+            if (left.length) localStorage.setItem(LS_JOBS, JSON.stringify(left));
+            else localStorage.removeItem(LS_JOBS);
+        } catch {
+            // Storage unavailable: nothing was offered from it either.
+        }
+    };
+
     const handleMerge = () => {
         if (!pendingMerge || !supabase) return;
         const { local, cloud, userId } = pendingMerge;
@@ -196,6 +216,7 @@ export const TrackerProvider: React.FC<{ children: React.ReactNode }> = ({ child
                 if (error) console.error('Error uploading merged jobs to Supabase:', error);
             });
 
+        forgetGuestRows(new Set(local.map(j => j.id)));
         setTrackedJobs([...cloud, ...local]);
         setPendingMerge(null);
     };
@@ -203,6 +224,7 @@ export const TrackerProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const handleDiscard = () => {
         if (!pendingMerge) return;
         // Just overwrite with cloud data
+        forgetGuestRows(null);
         setTrackedJobs(pendingMerge.cloud);
         setPendingMerge(null);
     };
@@ -350,7 +372,7 @@ export const TrackerProvider: React.FC<{ children: React.ReactNode }> = ({ child
         <TrackerContext.Provider value={{ trackedJobs, activityLog, syncing, addJob, updateJobStatus, editJob, removeJob, isJobTracked }}>
             {children}
             <Modal
-                opened={pendingMerge !== null}
+                opened={Boolean(user) && pendingMerge !== null}
                 onClose={() => { }}
                 title={<Text fw={700} size="lg">Merge Saved Jobs?</Text>}
                 withCloseButton={false}
@@ -372,10 +394,4 @@ export const TrackerProvider: React.FC<{ children: React.ReactNode }> = ({ child
             </Modal>
         </TrackerContext.Provider>
     );
-};
-
-export const useTracker = () => {
-    const context = useContext(TrackerContext);
-    if (!context) throw new Error("useTracker must be used within a TrackerProvider");
-    return context;
 };

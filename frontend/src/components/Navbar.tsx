@@ -46,7 +46,7 @@ function Navbar() {
             </button>
 
             <ul className={`nav-left${menuOpen ? ' open' : ''}`}>
-                <li><Link to="/jobs" className={location.pathname === '/jobs' ? 'active' : ''} onClick={() => setMenuOpen(false)}>Internships</Link></li>
+                <li><Link to="/jobs" className={location.pathname === '/jobs' ? 'active' : ''} onClick={() => setMenuOpen(false)}>Listings</Link></li>
                 <li><Link to="/tracker" className={location.pathname === '/tracker' ? 'active' : ''} onClick={() => setMenuOpen(false)}>Applications</Link></li>
                 
                 {/* Mobile Auth Items */}

@@ -6,7 +6,7 @@ import { ArrowUpRight, Buildings, MapPin, Copy, BookmarkSimple, ShareNetwork } f
 import { pullJob, pullCount, pullCompany, type Job } from "../api/internships"
 import { usePageMeta } from "../utils/seo"
 import { useAuth } from "../components/AuthContext"
-import { useTracker } from "../components/TrackerContext"
+import { useTracker } from "../components/useTracker"
 import { matchCompanyMeta, type CompanyMatch } from "../utils/companyMeta"
 import { activeResumeText, getLocalResumes } from "../services/resumeStorage"
 import "../styles/Home.css"
@@ -101,7 +101,10 @@ function JobDetail() {
 
     useEffect(() => {
         const token = ++fetchToken.current
-        setJob(null)
+        // Deferred: clearing synchronously in the effect body cascades a render.
+        const clear = window.setTimeout(() => {
+            if (token === fetchToken.current) setJob(null)
+        }, 0)
         pullJob(id!).then(res => {
             if (token !== fetchToken.current) return
             if (res) {
@@ -116,6 +119,7 @@ function JobDetail() {
             }
             setLoading(false)
         })
+        return () => window.clearTimeout(clear)
     }, [id])
 
     const saveToTracker = (job: Job) => {
@@ -168,7 +172,7 @@ function JobDetail() {
         } as Record<string, unknown>,
     } : {
         title: loading ? "Job Listing | SearchTern" : "Job Not Found | SearchTern",
-        description: "Browse active software engineering internships and new-grad roles tracked by SearchTern.",
+        description: "Browse active software engineering listings and new-grad roles tracked by SearchTern.",
         path: `/jobs/${id}`,
     })
 
@@ -181,7 +185,7 @@ function JobDetail() {
             <section className="feature" style={{ textAlign: 'center', padding: '60px 30px' }}>
                 <Text fw={800} size="xl" mb={8}>Job Not Found</Text>
                 <Text c="dimmed" size="sm" mb={24}>This listing may have expired or the link is wrong.</Text>
-                <Link to="/jobs" className="home-card-link">Browse all internships →</Link>
+                <Link to="/jobs" className="home-card-link">Browse all listings →</Link>
             </section>
         )
     }
@@ -189,10 +193,10 @@ function JobDetail() {
     return (
         <section className="feature" style={{ padding: '40px 44px' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-                <Link to="/jobs" className="home-card-link">← Back to all internships</Link>
+                <Link to="/jobs" className="home-card-link">← Back to all listings</Link>
                 <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
                     {listingCount !== null && (
-                        <Badge color="green" variant="transparent" size="lg" tt="none">{listingCount.toLocaleString()}+ internships</Badge>
+                        <Badge color="green" variant="transparent" size="lg" tt="none">{listingCount.toLocaleString()}+ listings</Badge>
                     )}
                     {(() => {
                         const parsed = parseFloat(String(job.date))

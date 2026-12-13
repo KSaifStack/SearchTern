@@ -1,0 +1,9 @@
+blank_issues_enabled: false
+
+contact_links:
+  - name: Setup and local development
+    url: https://github.com/KSaifStack/SearchTern/blob/main/dev.md
+    about: Env vars, database, and how to run the backend and frontend locally.
+  - name: Email support
+    url: mailto:support@searchtern.net
+    about: Account questions, data requests, or anything that shouldn't be public. Security reports go here too.
