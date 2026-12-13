@@ -546,6 +546,14 @@ def _verify_candidate(cache_dir: str):
 
 # ── orchestration ────────────────────────────────────────────────────────────
 
+def _feed_source_name(source) -> str:
+    """Which provider produced this feed: public unless a source says otherwise."""
+    if source is None:
+        return "public"
+    name = getattr(source, "name", None)
+    return str(name) if name else type(source).__name__
+
+
 def ingest(
     database_url: str | None = None,
     fetch=release_feed.http_get,
@@ -661,10 +669,18 @@ def ingest(
                         {"manifest_id": mid, "generated_at": manifest.get("generated_at")},
                     )
                     timings["build"] = round(time.monotonic() - tick, 2)
+                    # Provenance is recorded on the immutable generation itself,
+                    # so the manifest of a published catalog always says which
+                    # provider produced it and which upstream generation it was.
                     meta.update({
                         "published_at": published_at,
                         "manifest_id": mid,
                         "manifest_generated_at": manifest.get("generated_at"),
+                        "feed_source": _feed_source_name(source),
+                        "feed_generation_id": (manifest.get("generation_id")
+                                               or getattr(source, "generation_id", None)),
+                        "feed_generated_at": manifest.get("generated_at"),
+                        "feed_ingested_at": published_at,
                         "gate_stats": stats,
                     })
 
@@ -689,6 +705,13 @@ def ingest(
                         last_manifest_id=mid,
                         last_row_count=final.get("rows"),
                         last_generation=generation,
+                        # Provenance of the catalog that is actually live. A later
+                        # failed attempt updates last_error but never these, so
+                        # /health keeps reporting the serving generation.
+                        last_feed_source=_feed_source_name(source),
+                        last_feed_generation=(manifest.get("generation_id")
+                                              or getattr(source, "generation_id", None)),
+                        last_feed_generated_at=manifest.get("generated_at"),
                         last_error=None,
                         last_duration_seconds=timings["total"],
                         last_timings=timings,

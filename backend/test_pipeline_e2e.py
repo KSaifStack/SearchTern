@@ -224,6 +224,12 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(len(api.calls), 1)
         self.assertEqual(api.calls[0][1]["Authorization"], "Bearer tok")
         self.assert_served(report["generation"], len(ROWS))
+        # The served catalog must carry the provenance of the feed it came from,
+        # not just the fact that some publication succeeded.
+        status = catalog_store.read_status(self.store)
+        self.assertEqual(status.get("last_feed_source"), "private")
+        self.assertTrue(str(status.get("last_feed_generation") or "").startswith("gen1-"))
+        self.assertTrue(status.get("last_feed_generated_at"))
 
     def test_public_and_private_generations_are_the_same_catalog(self):
         public_report = self.publish(self.public())
@@ -251,7 +257,11 @@ class PipelineTests(unittest.TestCase):
         with self.assertRaises(release_feed.FeedError):
             self.publish(broken)
         self.assert_served(first["generation"], len(ROWS))
-        self.assertEqual(catalog_store.read_status(self.store)["last_attempt_status"], "failed")
+        status = catalog_store.read_status(self.store)
+        self.assertEqual(status["last_attempt_status"], "failed")
+        # A failed run records its error but never rewrites the provenance of
+        # the catalog that is still being served.
+        self.assertEqual(status["last_feed_source"], "public")
 
     def test_a_gate_failure_never_moves_the_pointer(self):
         first = self.publish(self.public())

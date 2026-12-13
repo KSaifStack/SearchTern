@@ -272,6 +272,15 @@ class PrivateSource:
                     )
                 refreshed += 1
 
+    @property
+    def generation_id(self) -> str | None:
+        """The upstream generation this source is pinned to.
+
+        The manifest inside a private envelope need not repeat the id, so
+        provenance reads it from here once the envelope has been loaded.
+        """
+        return self._generation_id or self.generation
+
     def _check_download_url(self, url: str, path: str) -> None:
         host = _require_https(url, f"download URL for {path}")
         allowed = self.allowed_hosts
@@ -288,6 +297,17 @@ def _parse_hosts(value) -> frozenset[str]:
         for part in str(value or "").replace(";", ",").split(",")
         if part.strip()
     )
+
+
+def validate_config(env=None) -> str:
+    """Validate the selected feed source at startup; return its name.
+
+    Configuration only: this never contacts the provider, so a remote outage
+    cannot stop the API from booting and serving the catalog it already has.
+    Raises ``SourceConfigError`` with the offending variable names, never their
+    values, so a misconfigured deployment fails before the first scheduled run.
+    """
+    return open_source(env=env).name
 
 
 def open_source(env=None, fetch=None, signed_get=None, sleep=time.sleep):
