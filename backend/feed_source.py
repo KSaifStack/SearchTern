@@ -97,6 +97,12 @@ def _default_api_get(url: str, headers: dict) -> bytes:
     import requests  # imported here so importing this module needs no network stack
 
     response = requests.get(url, timeout=release_feed.DEFAULT_TIMEOUT, headers=headers)
+    if response.status_code == 429:
+        # Throttled, not broken: the transport retries after the declared wait.
+        raise release_feed.RateLimited(
+            f"HTTP 429 for {url}",
+            release_feed.parse_retry_after(response.headers.get("Retry-After")),
+        )
     if response.status_code != 200:
         raise release_feed.FeedError(f"HTTP {response.status_code} for {url}")
     release_feed.check_body_length(response.content, response.headers, url)
@@ -110,6 +116,11 @@ def _default_signed_get(url: str) -> bytes:
     response = requests.get(
         url, timeout=release_feed.DEFAULT_TIMEOUT, headers={"Accept-Encoding": "identity"}
     )
+    if response.status_code == 429:
+        raise release_feed.RateLimited(
+            "HTTP 429 for signed download",
+            release_feed.parse_retry_after(response.headers.get("Retry-After")),
+        )
     if response.status_code != 200:
         # No URL in the message: the query string is the signature.
         raise release_feed.FeedError(f"HTTP {response.status_code} for signed download")
