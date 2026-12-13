@@ -51,6 +51,7 @@ import catalog
 import catalog_build
 import catalog_store
 import categories
+import feed_source
 import release_feed
 from scraper import MAX_AGE_DAYS, UNKNOWN_DAYS, _dedupe_location, ats_of, is_us_only, sort_date
 
@@ -79,6 +80,48 @@ class IngestError(Exception):
 
 class IngestBusy(IngestError):
     """Another ingestion holds the advisory lock."""
+
+
+LINEAGE_EXCLUSIONS = ("non_us", "undated", "expired")
+
+
+def reconcile_stats(stats: dict) -> dict:
+    """Reconcile raw rows with published rows, or fail the run.
+
+    Every row is either rejected for its fields, excluded by a filter, merged
+    into an earlier duplicate, or staged as unique. The two identities below
+    are exact, so a filter that starts dropping rows without counting them can
+    no longer pass silently as a smaller feed.
+    """
+    excluded = {name: int(stats.get(name) or 0) for name in LINEAGE_EXCLUSIONS}
+    valid = int(stats.get("valid") or 0)
+    unique = int(stats.get("unique") or 0)
+    duplicates = int(stats.get("duplicates_merged") or 0)
+    rejected = int(stats.get("rejected") or 0)
+    raw = int(stats.get("rows") or 0)
+
+    if raw != valid + rejected:
+        raise IngestError(
+            f"row lineage: {raw} raw rows != {valid} valid + {rejected} rejected"
+        )
+    accounted = sum(excluded.values()) + unique + duplicates
+    if valid != accounted:
+        raise IngestError(
+            "row lineage: "
+            f"{valid} valid rows != {sum(excluded.values())} excluded + "
+            f"{unique} unique + {duplicates} duplicates"
+        )
+
+    return {
+        "raw_rows": raw,
+        "invalid_rows": rejected,
+        "non_us_rows": excluded["non_us"],
+        "undated_rows": excluded["undated"],
+        "expired_rows": excluded["expired"],
+        "duplicate_rows": duplicates,
+        "publishable_rows": unique,
+        "reasons": dict(stats.get("reasons") or {}),
+    }
 
 
 @dataclass(frozen=True)
@@ -344,7 +387,7 @@ def count_staged(staging: sqlite3.Connection) -> int:
 
 # ── shard transport ──────────────────────────────────────────────────────────
 
-def _cached_shard(shard: dict, fetch, cache_dir: str | None) -> bytes:
+def _cached_shard(shard: dict, fetch, cache_dir: str | None, source=None) -> bytes:
     """Download a shard, reusing a previously verified copy when it matches.
 
     Cache hits are only accepted after the manifest checksum still matches, so a
@@ -362,7 +405,10 @@ def _cached_shard(shard: dict, fetch, cache_dir: str | None) -> bytes:
             except release_feed.FeedError:
                 path.unlink(missing_ok=True)
 
-    raw = release_feed.download(release_feed.shard_url(shard["path"]), fetch=fetch)
+    if source is not None:
+        raw = source.shard(shard)
+    else:
+        raw = release_feed.download(release_feed.shard_url(shard["path"]), fetch=fetch)
     release_feed.verify_shard(raw, release_feed.decompress_shard(raw, shard["path"]), shard)
     if path is not None:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -458,6 +504,20 @@ def _record(store, **fields) -> None:
         logger.warning("ingest: could not write catalog status (%s)", type(exc).__name__)
 
 
+def note_contention(store=None) -> None:
+    """Record that a scheduled tick found the publication lock held.
+
+    A skipped tick is not a failed publication, but it is not nothing either:
+    before this, a schedule that always lost the advisory lock looked the same
+    in /health as one that never fired. Best effort, and never raises.
+    """
+    try:
+        store = store or catalog_store.open_store()
+        catalog_store.write_status(store, last_contention_at=_now_iso())
+    except Exception as exc:  # noqa: BLE001 - diagnostics must not break a tick
+        logger.info("ingest: could not record contention (%s)", type(exc).__name__)
+
+
 # ── activation check for a candidate generation ──────────────────────────────
 
 def _verify_candidate(cache_dir: str):
@@ -499,6 +559,7 @@ def ingest(
     store=None,
     cache_root: str | None = None,
     lock=None,
+    source=None,
 ) -> dict:
     """Run the feed through download → stage → gate → build → publish.
 
@@ -512,6 +573,11 @@ def ingest(
     catalog itself is never read from or written to PostgreSQL.
 
     ``publish=True`` requires ``store`` (or ``CATALOG_STORE`` configuration).
+
+    ``source`` is an optional ``feed_source`` provider. When omitted, the
+    existing public-release download path is used unchanged; the publisher and
+    CLI pass ``feed_source.open_source()`` so ``SEARCHTERN_FEED_SOURCE`` can
+    select the private API without a second code path.
     """
     gates = gates or Gates()
     cache_dir = cache_dir or os.environ.get("SEARCHTERN_FEED_CACHE")
@@ -534,7 +600,10 @@ def ingest(
             raise IngestBusy("another ingestion run holds the lock")
 
         tick = time.monotonic()
-        manifest = release_feed.parse_manifest(release_feed.download(manifest_url, fetch=fetch))
+        if source is not None:
+            manifest = release_feed.parse_manifest(source.manifest())
+        else:
+            manifest = release_feed.parse_manifest(release_feed.download(manifest_url, fetch=fetch))
         mid = manifest_id(manifest)
         generation = generation_id(mid)
         timings["manifest"] = round(time.monotonic() - tick, 2)
@@ -558,9 +627,11 @@ def ingest(
                 staging = open_staging(Path(workspace) / "staging.sqlite")
                 try:
                     timings.update(_download_and_stage(
-                        manifest, stager, staging, fetch, cache_dir))
+                        manifest, stager, staging, fetch, cache_dir, source=source))
 
                     stats = dict(stager.stats)
+                    lineage = reconcile_stats(stats)
+                    stats["lineage"] = lineage
                     problems = gates.check(stats)
                     if problems:
                         raise IngestError("; ".join(problems))
@@ -576,6 +647,7 @@ def ingest(
                         "manifest_id": mid,
                         "generation": generation,
                         "rows_unique": stats["unique"],
+                        "lineage": lineage,
                         **stats,
                     }
                     if not publish:
@@ -620,6 +692,7 @@ def ingest(
                         last_error=None,
                         last_duration_seconds=timings["total"],
                         last_timings=timings,
+                        last_lineage=lineage,
                     )
 
                     report.update({
@@ -644,13 +717,13 @@ def ingest(
         lock.release()
 
 
-def _download_and_stage(manifest, stager, staging, fetch, cache_dir) -> dict:
+def _download_and_stage(manifest, stager, staging, fetch, cache_dir, source=None) -> dict:
     """Download each shard once, stage its rows, and release its bytes."""
     download_total = 0.0
     stage_total = 0.0
     for shard in manifest["shards"]:
         shard_started = time.monotonic()
-        raw = _cached_shard(shard, fetch, cache_dir)
+        raw = _cached_shard(shard, fetch, cache_dir, source=source)
         content = release_feed.decompress_shard(raw, shard["path"])
         release_feed.verify_shard(raw, content, shard)
         download_total += time.monotonic() - shard_started
@@ -787,6 +860,7 @@ def main(argv=None) -> int:
             publish=args.publish,
             gates=gates,
             cache_dir=args.cache_dir,
+            source=feed_source.open_source(),
         )
     except IngestError as exc:
         print(json.dumps({"status": "failed", "error": str(exc)}) if args.json else f"FAILED: {exc}")

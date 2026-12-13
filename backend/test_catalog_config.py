@@ -292,6 +292,23 @@ class OutageTests(unittest.TestCase):
         self.assertEqual(response.json()["catalog_generation"], self.repository.generation())
         self.assertTrue(response.json()["ready"])
 
+    def test_count_and_dataset_describe_the_same_generation(self):
+        client = TestClient(api.app)
+        count = client.get("/count")
+        dataset = client.get("/dataset")
+        self.assertEqual(count.status_code, 200)
+        self.assertEqual(dataset.status_code, 200)
+        self.assertEqual(count.json()["result"], dataset.json()["count"])
+        self.assertEqual(count.headers["X-Catalog-Generation"],
+                         dataset.headers["X-Catalog-Generation"])
+        self.assertEqual(count.headers["X-Catalog-Generation"],
+                         self.repository.generation())
+
+    def test_the_count_is_attributed_to_one_generation_under_one_lease(self):
+        count, generation = self.repository.count_and_generation()
+        self.assertEqual(count, 2)
+        self.assertEqual(generation, self.repository.generation())
+
     def test_readiness_stays_200_during_a_storage_outage(self):
         # Serving does not depend on the store once the generation is activated.
         self.outage.down = True

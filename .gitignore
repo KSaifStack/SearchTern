@@ -38,3 +38,10 @@ backend/.venv/
 # Local catalog store and activation cache (never committed)
 backend/.catalog
 backend/.catalog-cache
+
+# Local visual-verification captures from UI work (not source; kept in local backups).
+/screenshots/
+
+# Local git worktrees and tool state (never part of this repository).
+/worktrees/
+/.freebuff/

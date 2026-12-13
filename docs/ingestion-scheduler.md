@@ -8,7 +8,8 @@ here was executed against production.
 | File | Role |
 | --- | --- |
 | `backend/api.py` | `register_jobs()` adds the hourly `ingest` job inside `lifespan`; `scheduled_ingest()` calls `run_ingest()`; `POST /update` calls the same function. `refresh_after_publication()` reloads this worker's catalog. A background thread polls the pointer every `CATALOG_REFRESH_SECONDS`. |
-| `backend/ingest.py` | The only publisher: lock → download → local staging → gates → build → upload → verify → pointer. |
+| `backend/ingest.py` | The only publisher: lock → download → local staging → lineage + gates → build → upload → verify → pointer. |
+| `backend/publisher.py` | One-shot publisher for a separate process/service. No web server, no scheduler; bounded retries; exit 0 published, 1 failed, 2 lock held. |
 | `backend/catalog.py`, `backend/catalog_repo.py` | Activation and reads. |
 | `backend/test_scheduler.py`, `backend/test_publication.py` | The scheduler and `/update` reach the same publisher; concurrent triggers cannot publish together; the lock is released on failure and on a pointer-write failure; three independent processes are involved in the lock tests. |
 
@@ -46,7 +47,10 @@ commits, works in a read-only database, and disappears when the connection does.
 - Two workers, two replicas, or a manual `/update` racing the cron contend on the
   same database lock. A process-local lock would not do that, so none is used.
 - Acquisition is immediate (`pg_try_advisory_lock`), so the loser raises
-  `IngestBusy` and does no work. `/update` answers `409`.
+  `IngestBusy` and does no work. `/update` answers `409`. A scheduled loser is
+  no longer silent: it records `last_contention_at` in `catalog/status.json`
+  (best effort) and logs at WARNING. `publisher.py` retries contention a bounded
+  number of times before exiting 2.
 - Release is in `finally`; a crashed process drops its connection and PostgreSQL
   releases the lock. Both cases are tested with real processes.
 - The lock connection is held until after the pointer is written. It is never
@@ -135,7 +139,13 @@ only revert if `internships` still holds a feed you are willing to serve.
 
 ## 11. Worker topology
 
-The scheduler runs inside each API process. With N workers you get N cron
-firings per hour; the advisory lock makes one publish and the rest skip. Each
-worker also caches one SQLite generation (~450 MB on disk, ~30 MB RSS during
-activation), so size disk per worker, not per service.
+Preferred: a dedicated publisher service (`CATALOG_ROLE=publish`, start command
+`python backend/publisher.py`, scheduled by Railway Cron) and serve-only API
+workers (`CATALOG_ROLE=serve`). The serving process registers no ingest job and
+cannot publish; it serves its activated generation during a publisher outage.
+
+With the default single-service deployment the scheduler still runs inside each
+API process. With N workers you get N cron firings per hour; the advisory lock
+makes one publish and the rest record contention and skip. Each worker also
+caches one SQLite generation (~450 MB on disk, ~30 MB RSS during activation), so
+size disk per worker, not per service.

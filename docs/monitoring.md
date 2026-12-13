@@ -57,7 +57,9 @@ ping stops and the check alerts — even though `/health` may still answer.
 | Condition | Signal | Meaning | First action |
 | --- | --- | --- | --- |
 | `/health` fails 2 checks (10 min) | HTTP | API or DB down | Check Railway service status and DB health |
-| `status` is `stale` (data older than `SCRAPER_MAX_AGE_HOURS`, default 6) | HTTP | publication stopped | Run ingestion manually in validate mode; read `last_error` |
+| `status` is `stale` (catalog older than `SCRAPER_MAX_AGE_HOURS`, default 6) | HTTP | publication stopped | Run ingestion manually in validate mode; read `last_error` |
+| `feed_state` is `stale` while `status` is `degraded` | HTTP | upstream feed stopped, catalog was rebuilt from an old manifest | Check the `SearchTern-Listings` workflows; dispatch the stalled tier |
+| `last_contention_at` keeps advancing | HTTP | scheduled ticks keep losing the publication lock | Move publication to the dedicated publisher; check for a hung run |
 | `status` is `failed` | HTTP | last run failed and data is old | Read `/health.last_error`; fix feed/shard; re-run |
 | no ping for 9 hours | heartbeat | ingestion never completed | Check cron/scheduler logs, then run ingestion |
 | shard checksum error | ingestion log | publisher changed bytes | Do not publish; compare manifest and retry |
