@@ -136,9 +136,22 @@ class CatalogRepository:
         with self.active.lease() as snapshot:
             return snapshot.count()
 
+    def count_and_generation(self) -> tuple[int, str | None]:
+        """The count and the generation it belongs to, under one lease.
+
+        /count used to answer with a bare number: a refresh between that read
+        and the /dataset response could make the two endpoints describe
+        different generations. Returning both under one lease lets the handler
+        label the body with the generation it actually counted.
+        """
+        with self.active.lease() as snapshot:
+            return snapshot.count(), snapshot.generation
+
     def dataset(self) -> dict:
         with self.active.lease() as snapshot:
-            return snapshot.dataset()
+            art = dict(snapshot.dataset())
+            art["generation"] = snapshot.generation
+            return art
 
     def recent_artifact(self) -> dict:
         with self.active.lease() as snapshot:
@@ -188,6 +201,19 @@ class CatalogRepository:
             "catalog_state": local["state"],
             "catalog_rows": local["rows"],
             "catalog_loaded": local["generation"] is not None,
+            # Upstream feed freshness, publisher freshness, and the age of this
+            # replica's generation are three different facts. Reporting one
+            # "data age" conflated them, so a freshly rebuilt catalog could
+            # look healthy while the upstream feed had not moved in a day.
+            "feed_generated_at": None,
+            "feed_age_hours": None,
+            "feed_state": "unknown",
+            "upstream_stale": None,
+            "publisher_success_at": None,
+            "publisher_age_hours": None,
+            "serving_generation": local["generation"],
+            "serving_age_hours": None,
+            "last_contention_at": None,
         }
 
         try:
@@ -202,6 +228,21 @@ class CatalogRepository:
         last_publish = pointer.get("published_at") if pointer else None
         last_publish_dt = _parse(last_publish)
         age = (now_utc - last_publish_dt).total_seconds() / 3600 if last_publish_dt else None
+
+        local_snapshot = self.active.current()
+        feed_generated_at = (
+            (local_snapshot.manifest or {}).get("source_generated_at")
+            if local_snapshot else None
+        )
+        feed_dt = _parse(feed_generated_at)
+        feed_age = (now_utc - feed_dt).total_seconds() / 3600 if feed_dt else None
+        publisher_success_at = status.get("last_success_at")
+        publisher_dt = _parse(publisher_success_at)
+        publisher_age = (
+            (now_utc - publisher_dt).total_seconds() / 3600 if publisher_dt else None
+        )
+        serving_dt = _parse(local_snapshot.published_at) if local_snapshot else None
+        serving_age = (now_utc - serving_dt).total_seconds() / 3600 if serving_dt else None
 
         attempt_status = status.get("last_attempt_status")
         started = _parse(status.get("last_attempt_at"))
@@ -222,6 +263,13 @@ class CatalogRepository:
             "last_publication": last_publish,
             "last_success": last_publish,
             "data_age_hours": round(age, 1) if age is not None else None,
+            "feed_generated_at": feed_generated_at,
+            "feed_age_hours": round(feed_age, 1) if feed_age is not None else None,
+            "publisher_success_at": publisher_success_at,
+            "publisher_age_hours": round(publisher_age, 1) if publisher_age is not None else None,
+            "serving_generation": local["generation"],
+            "serving_age_hours": round(serving_age, 1) if serving_age is not None else None,
+            "last_contention_at": status.get("last_contention_at"),
         })
 
         if pointer is None and not status:
@@ -238,6 +286,15 @@ class CatalogRepository:
             snapshot["status"] = "stale"
         else:
             snapshot["status"] = "failed"
+
+        # A catalog rebuilt from an old manifest is fresh *output* made from old
+        # *input*. Keep that visible instead of letting a recent publication
+        # hide a stalled upstream feed.
+        if feed_age is not None:
+            snapshot["feed_state"] = "fresh" if feed_age <= max_age_hours else "stale"
+            snapshot["upstream_stale"] = feed_age > max_age_hours
+            if snapshot["upstream_stale"] and snapshot["status"] == "healthy":
+                snapshot["status"] = "degraded"
 
         # A worker that cannot load the newest generation keeps serving the one
         # it has, but must say so: freshness of the data and freshness of this
@@ -292,6 +349,15 @@ def unavailable_health(max_age_hours: float | None = None) -> dict:
         "catalog_state": "unavailable",
         "catalog_rows": None,
         "catalog_loaded": False,
+        "feed_generated_at": None,
+        "feed_age_hours": None,
+        "feed_state": "unknown",
+        "upstream_stale": None,
+        "publisher_success_at": None,
+        "publisher_age_hours": None,
+        "serving_generation": None,
+        "serving_age_hours": None,
+        "last_contention_at": None,
     }
 
 

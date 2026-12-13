@@ -206,7 +206,10 @@ def scheduled_ingest():
         report = run_ingest()
     except ingest.IngestBusy:
         # Another worker, instance, or a manual /update already holds the lock.
-        logger.info("Scheduler: an ingestion run is already in progress; skipping")
+        # This used to be silent, so a schedule that never won the lock looked
+        # identical to one that never fired. Record it for /health.
+        logger.warning("Scheduler: an ingestion run is already in progress; contention recorded")
+        ingest.note_contention()
         return
     except Exception as e:
         # Never fall back to the legacy scraper: an unsafe feed must stay a
@@ -303,7 +306,7 @@ app.add_middleware(
     # The frontend runs on a different origin (Vercel → api.searchtern.net), and
     # ETag is not a CORS-safelisted response header. Without this, fetch() sees
     # no ETag and the conditional /dataset and /recent requests can never 304.
-    expose_headers=["ETag", "X-Dataset-Version", "X-Dataset-Count"],
+    expose_headers=["ETag", "X-Dataset-Version", "X-Dataset-Count", "X-Catalog-Generation"],
 )
 app.add_middleware(GZipMiddleware, minimum_size=1000)
 
@@ -503,6 +506,7 @@ def dataset(request: Request, response: Response, v: str = ""):
         "Cache-Control": "public, max-age=300, s-maxage=3600, must-revalidate",
         "X-Dataset-Version": art["version"],
         "X-Dataset-Count": str(art["count"]),
+        "X-Catalog-Generation": art.get("generation") or "unknown",
         "Vary": "Accept-Encoding",
     }
     # Two validators: the standard If-None-Match, and ?v=<version> because the
@@ -530,8 +534,14 @@ def sitemap(request: Request):
 #Live listing count — powers the counter shown on job detail pages
 @app.get("/count")
 @limiter.limit("30/minute")
-def listing_count(request: Request):
-    return {"result": catalog_repo.repo().count()}
+def listing_count(request: Request, response: Response):
+    # The count and the generation come from one lease, so the number is always
+    # attributable to the generation /dataset is serving. The body stays the
+    # same shape older clients read.
+    count, generation = catalog_repo.repo().count_and_generation()
+    if generation:
+        response.headers["X-Catalog-Generation"] = generation
+    return {"result": count}
 
 #Resolve a job's current numeric id from its content fingerprint. Tracked jobs
 #store fingerprints (stable across rescrapes) but detail links need the live id.

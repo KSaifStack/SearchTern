@@ -534,5 +534,43 @@ class PostgresLockTests(unittest.TestCase):
         self.assertTrue(ingest.acquire_lock(self.b), "the lock must be free after a failed run")
 
 
+class LineageTests(unittest.TestCase):
+    """Every raw row must be accounted for, or the run fails."""
+
+    def stats(self, **overrides):
+        base = {
+            "rows": 10,
+            "valid": 8,
+            "rejected": 2,
+            "non_us": 1,
+            "undated": 1,
+            "expired": 1,
+            "unique": 3,
+            "duplicates_merged": 2,
+            "reasons": {"missing link": 2},
+        }
+        base.update(overrides)
+        return base
+
+    def test_lineage_reconciles_to_raw_rows(self):
+        lineage = ingest.reconcile_stats(self.stats())
+        self.assertEqual(lineage["raw_rows"], 10)
+        self.assertEqual(lineage["publishable_rows"], 3)
+        self.assertEqual(
+            lineage["invalid_rows"] + lineage["non_us_rows"] + lineage["undated_rows"]
+            + lineage["expired_rows"] + lineage["duplicate_rows"]
+            + lineage["publishable_rows"], 10)
+
+    def test_rejected_rows_must_add_up(self):
+        with self.assertRaises(ingest.IngestError) as caught:
+            ingest.reconcile_stats(self.stats(valid=9, rejected=0))
+        self.assertIn("raw rows", str(caught.exception))
+
+    def test_filtered_rows_must_add_up(self):
+        with self.assertRaises(ingest.IngestError) as caught:
+            ingest.reconcile_stats(self.stats(expired=0))
+        self.assertIn("excluded", str(caught.exception))
+
+
 if __name__ == "__main__":
     unittest.main()

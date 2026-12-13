@@ -59,24 +59,17 @@ MARKDOWN_SOURCES = [
     },
 ]
 
-# The full listings copy carries the per-listing `category` (the "group" shown
-# in the app) and includes every role type, not just the CS/tech subset that
-# pages/listings.json is filtered down to.
-SEARCHTERN_LISTINGS_URL = "https://raw.githubusercontent.com/KSaifStack/SearchTern-Listings/main/pages/searchtern.json"
-
-SEARCHTERN_SOURCE = {
-    "name": "SearchTern-Listings",
-    "url": SEARCHTERN_LISTINGS_URL,
-    "type": "internship/newgrad",
-    "season": "searchtern",
-}
+# The committed pages/searchtern.json copy is retired. It stopped being updated
+# on 2026-11-17 while the release feed moved on, so reading it would have put a
+# month-old static file back into the board. The release feed (release_feed.py)
+# is the only upstream now; ``scrape_searchtern_listings`` stays as a parser for
+# historical/backfill runs that pass an explicit URL.
 
 # All sources the scraper pulls from, in scrape order. Used by the
 # /sources endpoint and the frontend "Data Sources" panel.
 ALL_SOURCES = [
     *SIMPLIFY_SOURCES,
     *MARKDOWN_SOURCES,
-    SEARCHTERN_SOURCE,
 ]
 
 # Listings older than this many days are dropped on every scrape run.
@@ -605,8 +598,8 @@ def _update_database():
     for source in MARKDOWN_SOURCES:
         all_jobs.extend(scrape_markdown_readme(source["url"], source["type"], source["season"]))
 
-    print("Scraping SearchTern-Listings...")
-    all_jobs.extend(scrape_searchtern_listings(SEARCHTERN_LISTINGS_URL))
+    # No SearchTern-Listings fetch here: the committed Pages copy is stale and
+    # the release feed is ingested by ingest.py, not this legacy path.
 
     if not all_jobs:
         raise RuntimeError("No listings scraped")
