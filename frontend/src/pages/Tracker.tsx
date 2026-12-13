@@ -13,7 +13,7 @@ import {
 import type { DragStartEvent, DragEndEvent } from '@dnd-kit/core';
 import { sortableKeyboardCoordinates } from '@dnd-kit/sortable';
 import { Robot, UserPlus } from '@phosphor-icons/react';
-import { useTracker } from '../components/TrackerContext';
+import { useTracker } from '../components/useTracker';
 import type { JobStatus, TrackedJob } from '../components/TrackerContext';
 import { useAuth } from '../components/AuthContext';
 import { useTheme } from '../components/ThemeContext';
@@ -37,6 +37,10 @@ function Tracker() {
     const [showAgentTab, setShowAgentTab] = useState(false);
     const [agentTabOpen, setAgentTabOpen] = useState(false);
     const [pendingCount, setPendingCount] = useState(0);
+    // Derived, not reset in an effect: signing out hides the hub and its badge
+    // immediately, and a dev guest always sees it.
+    const agentTabVisible = Boolean(actorUser) && (import.meta.env.DEV && !user ? true : showAgentTab);
+    const pendingBadge = actorUser ? pendingCount : 0;
     const [columnSearch, setColumnSearch] = useState<Record<JobStatus, string>>({
         Saved: '', Applied: '', Interview: '', Offer: '', Rejected: ''
     });
@@ -108,16 +112,7 @@ function Tracker() {
     // The Agent hub tab only appears when enabled in Settings → AI Agents.
     // Local dev preview (no sign-in) forces it on; production stays gated.
     React.useEffect(() => {
-        if (!actorUser) {
-            setShowAgentTab(false);
-            setPendingCount(0);
-            return;
-        }
-        if (import.meta.env.DEV && !user) {
-            setShowAgentTab(true);
-            setPendingCount(0);
-            return;
-        }
+        if (!actorUser || (import.meta.env.DEV && !user)) return;
         const userId = actorUser.id;
         let cancelled = false;
         const check = async () => {
@@ -147,7 +142,7 @@ function Tracker() {
 
     // Red badge on the Agent hub button whenever actions await approval.
     React.useEffect(() => {
-        if (!actorUser?.id || !showAgentTab) return;
+        if (!actorUser?.id || !agentTabVisible) return;
         const userId = actorUser.id;
         let cancelled = false;
         const tick = async () => {
@@ -159,7 +154,7 @@ function Tracker() {
         const onFocus = () => void tick();
         window.addEventListener('focus', onFocus);
         return () => { cancelled = true; window.clearInterval(id); window.removeEventListener('focus', onFocus); };
-    }, [showAgentTab, actorUser]);
+    }, [agentTabVisible, actorUser]);
 
     const onDragStart = (event: DragStartEvent) => {
         setActiveId(event.active.id as string);
@@ -255,7 +250,7 @@ function Tracker() {
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px', marginTop: '10px' }}>
                 <Text size="xl" fw={800} c="var(--text-dark)" style={{ fontSize: '1.75rem' }}>Application Tracker</Text>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                    {showAgentTab && (
+                    {agentTabVisible && (
                         <button
                             onClick={() => setAgentTabOpen(o => !o)}
                             style={{
@@ -271,7 +266,7 @@ function Tracker() {
                         >
                             <Robot size={18} weight={agentTabOpen ? 'fill' : 'bold'} />
                             Agent hub
-                            {pendingCount > 0 && (
+                            {pendingBadge > 0 && (
                                 <span
                                     style={{
                                         marginLeft: '2px',
@@ -289,9 +284,9 @@ function Tracker() {
                                         lineHeight: 1,
                                         boxShadow: '0 0 0 3px rgba(250, 82, 82, 0.22)',
                                     }}
-                                    title={`${pendingCount} action${pendingCount > 1 ? "s" : ""} awaiting your approval`}
+                                    title={`${pendingBadge} action${pendingBadge > 1 ? "s" : ""} awaiting your approval`}
                                 >
-                                    {pendingCount}
+                                    {pendingBadge}
                                 </span>
                             )}
                         </button>

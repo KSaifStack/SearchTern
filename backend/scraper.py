@@ -273,6 +273,28 @@ US_STATES = {
 US_STATE_NAMES = {name.lower(): abbr for abbr, name in US_STATES.items()}
 US_STATE_ABBR = set(US_STATES.keys())
 
+
+def _dedupe_location(location):
+    """Comparison key for a location string.
+
+    The same listing arrives from two feeds with the location spelled
+    differently — "Moses Lake, WA" vs "Moses Lake, Washington", "Cary, NC" vs
+    "Cary HQ, NC, States". Deduping on the raw text kept both copies, and only
+    the full listings feed carries `category`, so the copy that survived
+    untagged looked like a clone of the row above it.
+    """
+    parts = []
+    for i, part in enumerate(re.split(r"[,/]", (location or "").lower())):
+        text = re.sub(r"[^a-z0-9\s]", "", part).strip()
+        text = re.sub(r"\b(hq|united states|usa|us|america|states)\b", "", text).strip()
+        text = re.sub(r"\s+", " ", text)
+        if not text:
+            continue
+        if i and text in US_STATE_NAMES:
+            text = US_STATE_NAMES[text].lower()
+        parts.append(text)
+    return " ".join(parts)
+
 CITY_TO_STATE = {
     "nyc": "NY", "new york": "NY", "sf": "CA", "san francisco": "CA", "la": "CA",
     "los angeles": "CA", "philly": "PA", "washington dc": "DC", "washington d.c.": "DC",
@@ -520,6 +542,38 @@ def scrape_searchtern_listings(url):
     return jobs
 
 
+def dedupe_jobs(all_jobs):
+    """Keep one row per listing, merging what the feeds each know.
+
+    Same role from a CS-only feed and the full listings feed: the location is
+    spelled differently often enough that a raw-text key kept both copies, and
+    the copy without `category` looked like a clone of the row above it.
+    """
+    seen = {}
+    deduped = []
+    for job in all_jobs:
+        key = (job["company"].lower(), job["role"].lower(), _dedupe_location(job["location"]))
+        existing = seen.get(key)
+        if existing is not None:
+            # Keep the first row (its link is the canonical one the board shows)
+            # but borrow whatever only the duplicate knows, so a merge never
+            # loses data: the category, a real date over an unreadable one, the
+            # description, or visa sponsorship.
+            if job.get("category") and not existing.get("category"):
+                existing["category"] = job["category"]
+            if job.get("visa_sponsor"):
+                existing["visa_sponsor"] = True
+            if job.get("description") and not existing.get("description"):
+                existing["description"] = job["description"]
+            if existing.get("date") in (UNKNOWN_DAYS, "", None) and job.get("date"):
+                existing["date"] = sort_date(job["date"])
+            continue
+        job["date"] = sort_date(job["date"])
+        seen[key] = job
+        deduped.append(job)
+    return deduped
+
+
 def update_database():
     if not _update_lock.acquire(blocking=False):
         return None
@@ -557,22 +611,7 @@ def _update_database():
     if not all_jobs:
         raise RuntimeError("No listings scraped")
 
-    seen = {}
-    deduped = []
-    for job in all_jobs:
-        key = (job["company"].lower(), job["role"].lower(), job["location"].lower())
-        existing = seen.get(key)
-        if existing is not None:
-            # Same role from a CS-only feed and the full SearchTern feed: keep
-            # the first row but borrow the category so it doesn't get lost.
-            if job.get("category") and not existing.get("category"):
-                existing["category"] = job["category"]
-            if job.get("visa_sponsor"):
-                existing["visa_sponsor"] = True
-            continue
-        job["date"] = sort_date(job["date"])
-        seen[key] = job
-        deduped.append(job)
+    deduped = dedupe_jobs(all_jobs)
 
     print(f"Total after dedup: {len(deduped)}")
 
@@ -683,7 +722,7 @@ def _update_database():
         """)
 
         listing_count = len(in_range)
-        del all_jobs, seen, deduped, valid_link, us_jobs
+        del all_jobs, deduped, valid_link, us_jobs
 
         # Ids are SERIAL and never reused, so every delete below kills a public
         # /jobs/<id> URL forever. Remember what we removed so the API can answer

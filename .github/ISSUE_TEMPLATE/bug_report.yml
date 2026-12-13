@@ -1,0 +1,57 @@
+name: Bug report
+description: Something is broken or behaves differently than described.
+labels: ["bug"]
+body:
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you saw, and what you expected instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Go to /jobs
+        2. Filter by ...
+        3. Click ...
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Job board / listings
+        - Filters and sorting
+        - Job detail page
+        - Tracker
+        - For You / match email
+        - AI agent (proposals, rules, keys)
+        - Settings / account / auth
+        - Landing page
+        - Backend API
+        - Scraper / data freshness
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: Browser and screen size
+      placeholder: Chrome 130, macOS, 1440x900
+    validations:
+      required: false
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Console output or screenshots
+      description: Paste errors here. Remove API keys, tokens, and email addresses.
+      render: shell
+    validations:
+      required: false

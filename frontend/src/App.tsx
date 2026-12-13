@@ -7,6 +7,7 @@ import SiteFooter from "./components/SiteFooter"
 import ThemeNudge from "./components/ThemeNudge"
 import ChangesNotice from "./components/ChangesNotice"
 import { TrackerProvider } from "./components/TrackerContext"
+import { ForYouProvider } from "./components/ForYouContext"
 import { AgentOverlay } from "./components/AgentOverlay"
 import ErrorBoundary from "./components/ErrorBoundary"
 import { usePageMeta } from "./utils/seo"
@@ -56,8 +57,8 @@ function HomeRoute() {
     return (
         <>
             <RouteMeta meta={{
-                title: "SearchTern | Open-Source Internship & New-Grad Tracker",
-                description: "SearchTern pulls internships and new-grad roles directly from company ATS systems and adds H-1B sponsorship data where available. Free, open source, and built to track every application.",
+                title: "SearchTern | Open-Source Listings & New-Grad Tracker",
+                description: "SearchTern pulls listings and new-grad roles directly from company ATS systems and adds H-1B sponsorship data where available. Free, open source, and built to track every application.",
                 path: "/",
                 jsonLd: [SITE_ORG, {
                     "@context": "https://schema.org",
@@ -82,6 +83,7 @@ function App() {
     return (
         <BrowserRouter>
             <TrackerProvider>
+            <ForYouProvider>
                     <div>
                         <Navbar />
                         <ThemeNudge />
@@ -96,8 +98,8 @@ function App() {
                                     element={
                                         <>
                                             <RouteMeta meta={{
-                                                title: "SearchTern · Internships",
-                                                description: "Browse thousands of active software engineering internships and new-grad positions. Filter by company, role, location, FAANG status, and company size.",
+                                                title: "SearchTern · Listings",
+                                                description: "Browse thousands of active software engineering listings and new-grad positions. Filter by company, role, location, FAANG status, and company size.",
                                                 path: "/jobs",
                                             }} />
                                             <main className="full-width-layout"><Jobs /></main>
@@ -116,7 +118,7 @@ function App() {
                                         <>
                                             <RouteMeta meta={{
                                                 title: "SearchTern · Tracker",
-                                                description: "Track every internship and new-grad application you've saved — Saved, Applied, Interview, Offer, and Rejected in one dashboard.",
+                                                description: "Track every listing and new-grad application you've saved — Saved, Applied, Interview, Offer, and Rejected in one dashboard.",
                                                 path: "/tracker",
                                             }} />
                                             <main className="full-width-layout"><Tracker /></main>
@@ -124,13 +126,15 @@ function App() {
                                     }
                                 />
                                 <Route path="/resume" element={<Navigate to="/settings" replace />} />
+                                {/* For You became a drawer on the listings page. */}
+                                <Route path="/for-you" element={<Navigate to="/jobs" replace />} />
                                 <Route
                                     path="/auth"
                                     element={
                                         <>
                                             <RouteMeta meta={{
                                                 title: "SearchTern · Log In",
-                                                description: "Log in or create a free SearchTern account to track internship applications across every stage.",
+                                                description: "Log in or create a free SearchTern account to track listing applications across every stage.",
                                                 path: "/auth",
                                             }} />
                                             <main className="auth-wrapper"><Auth /></main>
@@ -172,6 +176,7 @@ function App() {
                         <SpeedInsights />
                         <Analytics />
                     </div>
+            </ForYouProvider>
                 </TrackerProvider>
         </BrowserRouter>
     )

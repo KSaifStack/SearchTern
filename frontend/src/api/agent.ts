@@ -41,7 +41,7 @@ function readSessionToken(): Promise<string | null> {
     return tokenRead;
 }
 
-async function sessionHeaders(): Promise<Record<string, string>> {
+export async function sessionHeaders(): Promise<Record<string, string>> {
     const token = await readSessionToken();
     return token ? { "X-Supabase-Token": token } : {};
 }
@@ -128,27 +128,6 @@ export async function decideAgentProposal(
                 ...(api_key ? { "X-API-Key": api_key } : {}),
             },
             body: JSON.stringify({ decision, user_id: userId }),
-        });
-        return res.ok;
-    } catch {
-        return false;
-    }
-}
-
-export async function answerAgentProposal(
-    proposalId: number,
-    answers: Record<string, string>,
-    userId: string
-): Promise<boolean> {
-    try {
-        const res = await fetch(`${BASE_URL}/agent/proposals/${proposalId}/answer`, {
-            method: "POST",
-            headers: {
-                "Content-Type": "application/json",
-                ...(await sessionHeaders()),
-                ...(api_key ? { "X-API-Key": api_key } : {}),
-            },
-            body: JSON.stringify({ answers, user_id: userId }),
         });
         return res.ok;
     } catch {

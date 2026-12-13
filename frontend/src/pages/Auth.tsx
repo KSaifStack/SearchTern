@@ -108,16 +108,16 @@ function Auth() {
             <div className="auth-panel-left">
                 <div className="auth-panel-content">
                     <h2 className="auth-panel-headline">
-                        Track every application.<br />Land the right internship.
+                        Track every application.<br />Land the right role.
                     </h2>
                     <p className="auth-panel-sub">
-                        Unlike our competitors, SearchTern is built with zero bloat. Discover internships and manage your entire application pipeline: saved, applied, interviewed, offered. All seamlessly in one place.
+                        Unlike our competitors, SearchTern is built with zero bloat. Discover listings and manage your entire application pipeline: saved, applied, interviewed, offered. All seamlessly in one place.
                     </p>
 
                     <div className="auth-panel-features">
                         <div className="auth-feature-item">
                             <span className="auth-feature-icon"><MagnifyingGlassIcon weight="bold" /></span>
-                            <span>Search 20,000+ internships</span>
+                            <span>Search 20,000+ listings</span>
                         </div>
                         <div className="auth-feature-item">
                             <span className="auth-feature-icon"><KanbanIcon weight="bold" /></span>
@@ -140,7 +140,7 @@ function Auth() {
                     <p className="auth-form-sub">
                         {tab === 'login'
                             ? 'Log in to access your application tracker.'
-                            : 'Sign up to start tracking your internship applications.'}
+                            : 'Sign up to start tracking your applications.'}
                     </p>
 
                     {/* ── Google OAuth button ── */}

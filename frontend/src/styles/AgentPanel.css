@@ -48,7 +48,7 @@
     color: var(--text-dark, #1a1b1e);
 }
 
-.agent-hub-title svg { color: var(--accent); }
+.agent-hub-title svg { color: var(--accent-color); }
 
 .agent-hub-header-right {
     display: flex;
@@ -113,6 +113,7 @@
     background: rgba(0, 0, 0, 0.06);
     color: var(--text-dark, #1a1b1e);
 }
+
 
 /* ── Scrollable body (only scroll container in the drawer) ── */
 .agent-hub-body {
@@ -217,7 +218,7 @@
 }
 
 .agent-hub .agent-item-icon {
-    color: var(--accent);
+    color: var(--accent-color);
     flex-shrink: 0;
     margin-top: 2px;
 }
@@ -232,7 +233,7 @@
 
 .agent-hub .agent-item-title { font-weight: 700; font-size: 0.9rem; }
 .agent-hub .agent-item-desc { font-size: 0.82rem; color: var(--text-light, #868e96); }
-.agent-hub .agent-item-link { font-size: 0.8rem; color: var(--accent); text-decoration: none; }
+.agent-hub .agent-item-link { font-size: 0.8rem; color: var(--accent-color); text-decoration: none; }
 .agent-hub .agent-item-link:hover { text-decoration: underline; }
 .agent-hub .agent-item-note { font-size: 0.8rem; font-style: italic; color: var(--text-light, #868e96); }
 
@@ -324,12 +325,21 @@
 .agent-hub .agent-seg-allow { background: #e6fcf5; color: #0ca678; }
 .agent-hub .agent-seg-block { background: #fff5f5; color: #e03131; }
 
-.agent-hub .agent-rule-builder {
+.agent-hub .agent-rule-builder-title {
+    display: block;
+    margin-top: 16px;
+    margin-bottom: 2px;
+    font-size: 0.8rem;
+    font-weight: 800;
+    color: var(--text-muted, #868e96);
+}
+
+.agent-rule-builder {
     display: flex;
     align-items: center;
     gap: 8px;
     flex-wrap: wrap;
-    margin-top: 12px;
+    margin-top: 8px;
 }
 
 .agent-hub .agent-rule-input {
@@ -352,7 +362,7 @@
     gap: 5px;
     border: none;
     border-radius: 10px;
-    background: var(--accent);
+    background: var(--accent-color);
     color: #fff;
     font-size: 0.8rem;
     font-weight: 700;

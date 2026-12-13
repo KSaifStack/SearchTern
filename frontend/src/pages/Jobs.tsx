@@ -3,15 +3,16 @@ import { Link } from "react-router-dom"
 import { Pagination, Popover, Text, Select, Badge, Tooltip } from '@mantine/core'
 import { notifications } from '@mantine/notifications'
 import { checkHealth, fetchSources } from "../api/internships"
-import { BookmarkSimpleIcon, FunnelSimple, CaretLeft, CaretRight, ArrowSquareOut, ListBullets, SquaresFour, MapPin, Clock, Briefcase, Tag, CurrencyDollar } from '@phosphor-icons/react';
+import { BookmarkSimpleIcon, FunnelSimple, CaretLeft, CaretRight, ArrowSquareOut, ListBullets, SquaresFour, MapPin, Clock, Briefcase, Tag, CurrencyDollar, SparkleIcon } from '@phosphor-icons/react';
 import type { Icon } from '@phosphor-icons/react';
 import "../styles/Table.css"
 import { getRecent, clearCache, getSecondsUntilNextHour } from "../services/internshipmanager"
-import { useTracker } from "../components/TrackerContext"
+import { useTracker } from "../components/useTracker"
 import { useAuth } from "../components/AuthContext"
 import { makeJobFingerprint } from "../utils/jobFingerprint"
 import {
-  loadLocalJobFilters, saveLocalJobFilters, accountJobFilters, saveAccountJobFilters, sameJobFilters,
+  DEFAULT_JOB_FILTERS, loadLocalJobFilters, saveLocalJobFilters, accountJobFilters, saveAccountJobFilters,
+  sameJobFilters, localJobFiltersOwner,
 } from "../utils/jobFilterPrefs"
 import type { JobFilterPrefs } from "../utils/jobFilterPrefs"
 import { parseLocation, US_STATES, trimLocations } from "../utils/locationFilter"
@@ -19,6 +20,10 @@ import type { ParsedLocation } from "../utils/locationFilter"
 import { matchCompanyMeta, EMPLOYEE_BUCKETS, inEmployeeBucket } from "../utils/companyMeta"
 import { CompanyFavicon } from "../components/CompanyFavicon"
 import { estimateSalary } from "../utils/salaryEstimate"
+import { rankJobs } from "../utils/forYou"
+import { useForYou } from "../components/useForYou"
+import ForYouDrawer from "../components/ForYouDrawer"
+import type { FeedJob } from "../components/ForYouDrawer"
 
 interface Job {
   id: number
@@ -94,7 +99,7 @@ function Jobs() {
   const { addJob, removeJob, isJobTracked } = useTracker()
   const [page, setPage] = useState(1)
   const [loading, setLoading] = useState(true)
-  const [healthStatus, setHealthStatus] = useState<any>(null)
+  const [healthStatus, setHealthStatus] = useState<{ status?: string; next_scrape?: string } | null>(null)
   const [sources, setSources] = useState<{ name: string; type: string; season: string; count?: number; url?: string }[]>([])
   const [popoverOpened, setPopoverOpened] = useState(false)
   const [sourcePage, setSourcePage] = useState(1)
@@ -104,6 +109,15 @@ function Jobs() {
   const [sortOpen, setSortOpen] = useState(false)
   const [roleOpen, setRoleOpen] = useState(false)
   const [filtersOpen, setFiltersOpen] = useState(false)
+  const [forYouOpen, setForYouOpen] = useState(false)
+
+  // For You also lives here as a drawer: the same ranking the match
+  // email uses, surfaced over the listings the user is already looking at.
+  const { profile: forYouProfile } = useForYou()
+  const forYouMatches = useMemo(
+    () => (forYouProfile ? rankJobs(allJobs as FeedJob[], forYouProfile, 200) : []),
+    [allJobs, forYouProfile]
+  )
 
   // Filter/sort settings are remembered: this browser's copy seeds the first
   // render, and a signed-in user's account copy replaces it (see below).
@@ -134,6 +148,24 @@ function Jobs() {
   if (currentUserId !== hydratedUserId) {
     setHydratedUserId(currentUserId)
     const saved = user ? accountJobFilters(user) : null
+    // This browser's copy came from a different account, and this account has
+    // none saved: start from defaults instead of adopting (and then re-saving)
+    // someone else's settings into this account.
+    const owner = localJobFiltersOwner()
+    const foreign = Boolean(currentUserId) && owner !== null && owner !== 'guest' && owner !== currentUserId
+    if (!saved && foreign) {
+      setSortOrder(DEFAULT_JOB_FILTERS.sortOrder)
+      setCategoryFilters(DEFAULT_JOB_FILTERS.categoryFilters)
+      setTypeFilters(DEFAULT_JOB_FILTERS.typeFilters)
+      setCountryFilter(DEFAULT_JOB_FILTERS.countryFilter)
+      setStateFilter(DEFAULT_JOB_FILTERS.stateFilter)
+      setFaangOnly(DEFAULT_JOB_FILTERS.faangOnly)
+      setVisaSponsorOnly(DEFAULT_JOB_FILTERS.visaSponsorOnly)
+      setEmployeeBucket(DEFAULT_JOB_FILTERS.employeeBucket)
+      setRecencyDays(DEFAULT_JOB_FILTERS.recencyDays)
+      setHideStale(DEFAULT_JOB_FILTERS.hideStale)
+      setPage(1)
+    }
     if (saved) {
       setSortOrder(saved.sortOrder)
       setCategoryFilters(saved.categoryFilters)
@@ -149,7 +181,7 @@ function Jobs() {
     }
   }
 
-  useEffect(() => { saveLocalJobFilters(filterPrefs) }, [filterPrefs])
+  useEffect(() => { saveLocalJobFilters(filterPrefs, currentUserId) }, [filterPrefs, currentUserId])
 
   // Account copy: debounced so clicking through several checkboxes is one
   // request. If they navigate away mid-debounce, flush it on unmount.
@@ -317,7 +349,10 @@ function Jobs() {
   }, [allJobs, searchText, sortOrder, categoryFilters, typeFilters, countryFilter, stateFilter, parsedLocations, faangOnly, visaSponsorActive, employeeBucket, hideStale, recencyDays])
 
   const totalPages = useMemo(() => Math.max(1, Math.ceil(filtered.length / perPage)), [filtered, perPage])
-  const paginated = useMemo(() => filtered.slice((page - 1) * perPage, page * perPage), [filtered, page, perPage])
+  // Derived, not stored: clamping in an effect caused an extra render pass when
+  // filters shrank the result set below the current page.
+  const currentPage = Math.min(page, totalPages)
+  const paginated = useMemo(() => filtered.slice((currentPage - 1) * perPage, currentPage * perPage), [filtered, currentPage, perPage])
 
   const activeFilterCount =
     (recencyDays > 0 ? 1 : 0) +
@@ -340,10 +375,6 @@ function Jobs() {
     setEmployeeBucket('')
     setPage(1)
   }
-
-  useEffect(() => {
-    if (page > totalPages) setPage(totalPages)
-  }, [totalPages, page])
 
 
   const onSearchChange = (val: string) => {
@@ -553,7 +584,7 @@ function Jobs() {
               {healthStatus ? (
                 <>
                   <Text size="xs">Status: <span style={{ color: healthStatus.status === 'Active' ? 'green' : 'red' }}>{healthStatus.status}</span></Text>
-                  <Text size="xs">Next Update: {healthStatus.next_scrape !== 'unknown' ? new Date(healthStatus.next_scrape.replace(' ', 'T')).toLocaleDateString('en-US', { weekday: 'long', hour: 'numeric', minute: '2-digit', hour12: true }) : 'Unknown'}</Text>
+                  <Text size="xs">Next Update: {healthStatus.next_scrape && healthStatus.next_scrape !== 'unknown' ? new Date(healthStatus.next_scrape.replace(' ', 'T')).toLocaleDateString('en-US', { weekday: 'long', hour: 'numeric', minute: '2-digit', hour12: true }) : 'Unknown'}</Text>
                   <Text size="xs" mt={5} c="dimmed">Data Sources ({sources.length || '—'}):</Text>
                   {sources.length > 0 ? (
                     <div style={{ marginTop: 4 }}>
@@ -609,6 +640,20 @@ function Jobs() {
         <div className="results-header">
           <p className="result-count desktop-result-count">{loading ? 'Loading...' : `${filtered.length.toLocaleString()} listings found`}</p>
           <div className="results-controls">
+            <button
+              className={`sort_btn foryou-btn${forYouProfile ? ' foryou-btn-on' : ''}`}
+              onClick={() => setForYouOpen(true)}
+              title="Listings ranked against your For You preferences"
+            >
+              <SparkleIcon size={16} weight="fill" />
+              For You
+              {forYouMatches.length > 0 && (
+                <Badge size="xs" variant="filled" color="teal" className="filters-count">
+                  {forYouMatches.length >= 200 ? '200+' : forYouMatches.length}
+                </Badge>
+              )}
+            </button>
+
             <Popover opened={sortOpen} onChange={setSortOpen} width={180} position="bottom-end" withArrow shadow="md">
               <Popover.Target>
                 <button className="sort_btn" onClick={() => setSortOpen(o => !o)}>
@@ -836,6 +881,13 @@ function Jobs() {
           mt="md"
         />
       </section>
+
+      <ForYouDrawer
+        opened={forYouOpen}
+        onClose={() => setForYouOpen(false)}
+        matches={forYouMatches}
+        loading={loading}
+      />
     </>
   )
 }

@@ -138,6 +138,14 @@ class MemoryFixTests(unittest.TestCase):
             api.scraper.update_database = original
         self.assertEqual(calls, [])
 
+    def test_scrape_runs_in_child_process(self):
+        with patch.object(api.subprocess, "run") as run:
+            run.return_value.returncode = 0
+            api.run_scrape()
+        command = run.call_args.args[0]
+        self.assertEqual(command[0], sys.executable)
+        self.assertEqual(command[1], str(Path(api.__file__).with_name("scraper.py")))
+
 
 class WriteAmplificationTests(unittest.TestCase):
     def test_upsert_only_touches_changed_rows(self):
@@ -258,6 +266,62 @@ class SearchTernFeedTests(unittest.TestCase):
             jobs = scraper.scrape_searchtern_listings(scraper.SEARCHTERN_LISTINGS_URL)
 
         self.assertEqual([job["company"] for job in jobs], ["Tufamerica Inc", "3M"])
+
+
+class DedupeTests(unittest.TestCase):
+    def _job(self, location, category=""):
+        return {
+            "company": "Acme",
+            "role": "Software Intern",
+            "location": location,
+            "date": "2026-10-01",
+            "link": "https://example.com/jobs/1",
+            "type": "internship",
+            "season": "2027",
+            "ats": "greenhouse",
+            "category": category,
+        }
+
+    def test_same_listing_with_different_location_spelling_is_one_tagged_row(self):
+        # The CS feed spells the location its own way and carries no category;
+        # the full listings feed has the category. Without a normalised key both
+        # survived, so the board showed a clone with no tag.
+        jobs = [
+            self._job("Moses Lake, WA"),
+            self._job("Moses Lake, Washington", "Software Engineering"),
+            self._job("Cary HQ, NC, States"),
+            self._job("Cary, NC", "Product/Design"),
+        ]
+        merged = scraper.dedupe_jobs(jobs)
+        self.assertEqual(len(merged), 2)
+        self.assertEqual(
+            sorted(job["category"] for job in merged),
+            ["Product/Design", "Software Engineering"],
+        )
+
+    def test_role_and_company_still_separate_listings(self):
+        jobs = [self._job("Austin, TX"), {**self._job("Austin, TX"), "role": "Data Intern"}]
+        self.assertEqual(len(scraper.dedupe_jobs(jobs)), 2)
+
+    def test_genuinely_different_cities_never_merge(self):
+        # Two offices of the same role are separate listings, not duplicates.
+        jobs = [self._job("Austin, TX"), self._job("Dallas, TX")]
+        self.assertEqual(len(scraper.dedupe_jobs(jobs)), 2)
+
+    def test_merge_keeps_description_and_real_date(self):
+        first = self._job("Austin, TX") | {"date": "", "description": None}
+        second = self._job("Austin, TX") | {"date": "2026-10-01", "description": "Build things.", "category": "Software Engineering"}
+        merged = scraper.dedupe_jobs([first, second])
+        self.assertEqual(len(merged), 1)
+        self.assertEqual(merged[0]["description"], "Build things.")
+        self.assertNotEqual(merged[0]["date"], scraper.UNKNOWN_DAYS)
+
+    def test_conflicting_categories_keep_the_first_row(self):
+        # Deterministic: source order decides, so a merge never flip-flops
+        # between runs when two feeds disagree.
+        a = self._job("Austin, TX", "Software Engineering")
+        b = self._job("Austin, TX", "Data/ML/AI")
+        self.assertEqual(scraper.dedupe_jobs([a, b])[0]["category"], "Software Engineering")
 
 
 class PrunedJobTests(unittest.TestCase):
