@@ -160,7 +160,9 @@ def _dataset_payload(rows) -> dict:
     etag = '"' + hashlib.md5(body).hexdigest() + '"'
     return {
         "raw": body,
-        "gzip": gzip.compress(body, dataset_payload.GZIP_LEVEL),
+        # mtime=0 keeps the header constant, so identical rows build identical
+        # bytes and re-publishing a generation stays a no-op.
+        "gzip": gzip.compress(body, dataset_payload.GZIP_LEVEL, mtime=0),
         "etag": etag,
         "version": etag.strip('"')[:16],
         "count": payload["count"],
@@ -181,7 +183,7 @@ def sitemap_artifact(rows) -> bytes:
         '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
         + "\n".join(lines) + "\n</urlset>\n"
     ).encode()
-    return gzip.compress(body, 6)
+    return gzip.compress(body, 6, mtime=0)
 
 
 def _sqlite_row(row):
@@ -243,7 +245,12 @@ def catalog_artifact(rows) -> tuple[bytes, dict]:
         path = Path(directory) / "catalog.sqlite"
         stats = build_sqlite(rows, path)
         compressed_path = Path(directory) / "catalog.sqlite.gz"
-        with path.open("rb") as source, gzip.open(compressed_path, "wb", compresslevel=6) as sink:
+        # GzipFile with mtime=0 rather than gzip.open: the latter stamps the
+        # current time into the header, making every build of the same catalog
+        # a different byte sequence.
+        with path.open("rb") as source, gzip.GzipFile(
+            compressed_path, "wb", compresslevel=6, mtime=0
+        ) as sink:
             while chunk := source.read(1024 * 1024):
                 sink.write(chunk)
         stats["raw_bytes"] = path.stat().st_size
