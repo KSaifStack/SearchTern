@@ -2,10 +2,11 @@
 
 The bug these pin down: /recent rebuilt 34 MB of JSON and its ETag on every
 request, so even the 304 that exists to save bandwidth cost a full
-serialization. One artifact per cache generation fixes that, and /dataset adds a
+serialization. One artifact per generation fixes that, and /dataset adds a
 compact gzipped body for the browser's local copy.
 
-No database is required: the artifact builder is fed a patched row source.
+The bodies are now built during publication and served from the generation, so
+these tests publish through the real builder rather than patching a row source.
 """
 
 import gzip
@@ -13,29 +14,20 @@ import hashlib
 import json
 import os
 import unittest
-from unittest import mock
 
-# read_db reads its DSN at import time; tests never connect.
 os.environ.setdefault("DATABASE_URL", "postgresql://postgres@127.0.0.1:1/unused")
 os.environ.setdefault("API_KEY", "test-only")
 
+import catalog_fixtures
+import catalog_repo
 import dataset_payload
-import read_db
 
 ROWS = [
-    {
-        "id": 7, "company": "Acme", "role": "SWE Intern", "location": "Remote",
-        "date": "0", "link": "https://acme.test/jobs/7", "type": "internship",
-        "season": "searchtern", "category": "Software Engineering",
-        "visa_sponsor": True, "last_seen_at": "2026-12-12T00:00:00+00:00",
-        "ats": "greenhouse", "has_overview": True,
-    },
-    {
-        "id": 8, "company": "Globex", "role": "New Grad", "location": None,
-        "date": "3", "link": "", "type": "newgrad", "season": None,
-        "category": None, "visa_sponsor": False, "last_seen_at": None,
-        "ats": None, "has_overview": False,
-    },
+    catalog_fixtures.job(7, company="Acme", role="SWE Intern", location="Remote", date="0",
+                         link="https://acme.test/jobs/7", visa_sponsor=True, has_overview=True),
+    catalog_fixtures.job(8, company="Globex", role="New Grad", location="", date="3",
+                         link="", type="newgrad", season="", category="", ats=None,
+                         visa_sponsor=False, has_overview=False, description=None),
 ]
 
 
@@ -73,74 +65,9 @@ class CompactRowTests(unittest.TestCase):
             self.assertIn(name, dataset_payload.COMPACT_FIELDS)
 
 
-class ArtifactCacheTests(unittest.TestCase):
-    def setUp(self):
-        dataset_payload.reset()
-        self.stamp = 1000.0
-        self.patcher = mock.patch.multiple(
-            read_db,
-            cache_stamp=mock.Mock(side_effect=lambda: self.stamp),
-            recent_internships=mock.Mock(side_effect=lambda: ROWS),
-        )
-        self.patcher.start()
-
-    def tearDown(self):
-        self.patcher.stop()
-        dataset_payload.reset()
-
-    def test_compact_body_is_gzipped_json_with_a_content_etag(self):
-        art = dataset_payload.compact_artifact()
-        self.assertEqual(gzip.decompress(art["gzip"]), art["raw"])
-        self.assertEqual(art["etag"], '"' + hashlib.md5(art["raw"]).hexdigest() + '"')
-        payload = json.loads(art["raw"])
-        self.assertEqual(payload["count"], 2)
-        self.assertEqual(payload["fields"], list(dataset_payload.COMPACT_FIELDS))
-        self.assertEqual(len(payload["rows"]), 2)
-
-    def test_compressed_body_is_smaller_than_the_raw_body(self):
-        art = dataset_payload.compact_artifact()
-        self.assertLess(len(art["gzip"]), len(art["raw"]))
-
-    def test_body_is_built_once_per_cache_generation(self):
-        dataset_payload.compact_artifact()
-        dataset_payload.compact_artifact()
-        dataset_payload.compact_artifact()
-        self.assertEqual(read_db.recent_internships.call_count, 1)
-
-    def test_a_new_cache_generation_rebuilds(self):
-        first = dataset_payload.compact_artifact()
-        self.stamp = 2000.0
-        second = dataset_payload.compact_artifact()
-        self.assertEqual(read_db.recent_internships.call_count, 2)
-        self.assertEqual(first["etag"], second["etag"])  # same rows, same bytes
-        self.assertEqual(second["stamp"], 2000.0)
-
-    def test_invalidated_cache_never_serves_a_stale_artifact(self):
-        dataset_payload.compact_artifact()
-        self.stamp = 0  # what read_db.invalidate_cache() leaves behind
-        dataset_payload.compact_artifact()
-        self.assertEqual(read_db.recent_internships.call_count, 2)
-
-    def test_legacy_body_keeps_the_recent_shape(self):
-        art = dataset_payload.legacy_artifact()
-        self.assertEqual(json.loads(art["raw"]), {"result": ROWS})
-        self.assertEqual(art["etag"], '"' + hashlib.md5(art["raw"]).hexdigest() + '"')
-
-    def test_version_is_derived_from_the_etag(self):
-        art = dataset_payload.compact_artifact()
-        self.assertEqual(art["version"], art["etag"].strip('"')[:16])
-
-
 class DatasetEndpointTests(unittest.TestCase):
     def setUp(self):
-        dataset_payload.reset()
-        self.stamp = 1000.0
-        self.patcher = mock.patch.multiple(
-            read_db,
-            cache_stamp=mock.Mock(side_effect=lambda: self.stamp),
-            recent_internships=mock.Mock(side_effect=lambda: ROWS),
-        )
-        self.patcher.start()
+        self.repository = catalog_fixtures.install(ROWS)
         import api
         from fastapi.testclient import TestClient
 
@@ -148,9 +75,8 @@ class DatasetEndpointTests(unittest.TestCase):
         self.client = TestClient(api.app)
 
     def tearDown(self):
-        self.patcher.stop()
-        dataset_payload.reset()
         self.client.close()
+        catalog_repo.reset()
 
     def test_dataset_returns_every_row(self):
         res = self.client.get("/dataset")
@@ -196,10 +122,9 @@ class DatasetEndpointTests(unittest.TestCase):
 
     def test_dataset_etag_changes_when_the_listings_change(self):
         etag = self.client.get("/dataset").headers["etag"]
-        self.stamp = 2000.0
-        rows = [dict(ROWS[0], id=99, role="Changed")]
-        with mock.patch.object(read_db, "recent_internships", side_effect=lambda: rows):
-            res = self.client.get("/dataset", headers={"If-None-Match": etag})
+        catalog_fixtures.install([catalog_fixtures.job(99, role="Changed")],
+                                 generation="gen-test-0002")
+        res = self.client.get("/dataset", headers={"If-None-Match": etag})
         self.assertEqual(res.status_code, 200)
         self.assertNotEqual(res.headers["etag"], etag)
 
@@ -209,6 +134,12 @@ class DatasetEndpointTests(unittest.TestCase):
         self.assertIn("public", cache)
         self.assertIn("must-revalidate", cache)
         self.assertIn("s-maxage", cache)
+
+    def test_dataset_body_matches_the_published_artifact(self):
+        art = self.repository.dataset()
+        body = json.loads(gzip.decompress(art["gzip"]))
+        self.assertEqual(body["fields"], list(dataset_payload.COMPACT_FIELDS))
+        self.assertEqual(art["etag"], '"' + hashlib.md5(gzip.decompress(art["gzip"])).hexdigest() + '"')
 
     def test_legacy_recent_still_serves_its_original_shape(self):
         res = self.client.get("/recent")

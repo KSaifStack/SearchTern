@@ -1,191 +1,141 @@
-# Ingestion scheduler: what changed and how to roll it out
+# Ingestion scheduler
 
-Operator notes for the fix that points scheduled ingestion at the validated
-`backend/ingest.py` pipeline. Written before rollout; nothing here was executed
-against production.
+Operator notes for the scheduled publication. Written from local work; nothing
+here was executed against production.
 
-## 1. What changed
+## 1. Wiring
 
-| File | Change |
+| File | Role |
 | --- | --- |
-| `backend/api.py` | `run_scrape()` is gone. `run_ingest()` calls `ingest.ingest(publish=True)`. `scheduled_ingest()` wraps it for APScheduler. `POST /update` calls the same function. `register_jobs()` registers `ingest` and `digest` once per process, inside `lifespan`. |
-| `backend/test_scheduler.py` | New. Proves the job calls the canonical service, the scraper is unreachable from it, `/update` uses the same path, concurrent triggers cannot publish together, and the lock survives failures. |
-| `backend/ingest.py` | Unchanged. It already owned the advisory lock, gates, staging and atomic publication. |
+| `backend/api.py` | `register_jobs()` adds the hourly `ingest` job inside `lifespan`; `scheduled_ingest()` calls `run_ingest()`; `POST /update` calls the same function. `refresh_after_publication()` reloads this worker's catalog. A background thread polls the pointer every `CATALOG_REFRESH_SECONDS`. |
+| `backend/ingest.py` | The only publisher: lock → download → local staging → gates → build → upload → verify → pointer. |
+| `backend/catalog.py`, `backend/catalog_repo.py` | Activation and reads. |
+| `backend/test_scheduler.py`, `backend/test_publication.py` | The scheduler and `/update` reach the same publisher; concurrent triggers cannot publish together; the lock is released on failure and on a pointer-write failure; three independent processes are involved in the lock tests. |
 
-`backend/scraper.py` still exists and is still imported for `ALL_SOURCES`
-(the `/sources` fallback) and for helpers `ingest.py` reuses (`sort_date`,
-`is_us_only`, `MAX_AGE_DAYS`). It is no longer a publication path.
+`backend/scraper.py` still exists for `ALL_SOURCES` (the `/sources` fallback)
+and the helpers ingestion reuses (`sort_date`, `is_us_only`, `MAX_AGE_DAYS`).
+It is not a publication path, and nothing schedules it.
 
 ## 2. Why the old scheduler was insufficient
 
-`scraper.py` wrote rows straight into `internships`. That produced no
-`listing_feed_runs` row, no staged snapshot, no gates, and no rollback point.
-A failed scrape left the API serving whatever was already there while
-`/health` had nothing truthful to report — the situation that let the feed sit
+`scraper.py` wrote rows straight into `internships`: no gates, no verified
+artifacts, no rollback point, and no truthful `/health`. That is how the feed sat
 at 24,539 rows from 2026-11-17 without anyone noticing.
 
-The expanded feed the branch was built for (79.5k rows, category provenance,
-publication gates) only exists through `ingest.py`. A schedule that never calls
-it can never publish that feed.
-
-## 3. How the schedule now works
+## 3. What a run does
 
 ```
 APScheduler (CronTrigger(minute=0))
-  -> scheduled_ingest()
-    -> run_ingest() -> ingest.ingest(publish=True)
-      -> ensure_schema -> pg_try_advisory_lock -> download -> stage -> gates
-      -> publish_run (atomic) -> listing_feed_runs='published'
-    -> refresh_after_publication() -> read_db.invalidate_cache()
+  -> scheduled_ingest() -> run_ingest() -> ingest.ingest(publish=True)
+       acquire pg_try_advisory_lock(742032)
+       download manifest + shards, verify, stage locally, gates
+       build artifacts, upload, verify, activate candidate, move pointer
+       write catalog/status.json
+       release lock
+  -> refresh_after_publication() -> this worker loads the new generation
 ```
 
-`POST /update` reaches the identical `run_ingest()`. There is no other path to
-publication.
+Other workers pick the generation up from the pointer within ~60–90 s without a
+restart.
 
-## 4. How concurrent runs are prevented
+## 4. Concurrency
 
-`ingest.ingest()` takes a session-level `pg_try_advisory_lock(742032)` before
-the download and releases it in `finally`:
+`pg_try_advisory_lock(742032)` is session-scoped: it survives the publisher's
+commits, works in a read-only database, and disappears when the connection does.
 
-- Two API workers, two Railway replicas, or a manual `/update` racing the cron
-  all contend on the same database lock. A process-local lock would not do
-  that, which is why none is used.
-- Acquisition is bounded: `pg_try_advisory_lock` returns immediately, so the
-  loser raises `IngestBusy` and does no work.
-- Release is in `finally`, so an exception cannot strand the lock.
-- A worker killed mid-run drops its connection, and Postgres releases the
-  session lock. `abandon_stale_runs()` additionally marks a staging run older
-  than 3 hours as `abandoned` on the next attempt.
-- The lock is held during shard downloads; no long transaction is held open
-  while network I/O happens.
-
-`/update` surfaces a lost race as `409 {"detail": "An update is already running."}`.
-The scheduler logs and skips.
+- Two workers, two replicas, or a manual `/update` racing the cron contend on the
+  same database lock. A process-local lock would not do that, so none is used.
+- Acquisition is immediate (`pg_try_advisory_lock`), so the loser raises
+  `IngestBusy` and does no work. `/update` answers `409`.
+- Release is in `finally`; a crashed process drops its connection and PostgreSQL
+  releases the lock. Both cases are tested with real processes.
+- The lock connection is held until after the pointer is written. It is never
+  closed before publication finishes.
+- Readers never take the lock.
 
 ## 5. What a run records
 
-Every attempt writes a `listing_feed_runs` row: `staging` → `validated` →
-`published`, or `failed`/`abandoned` with `error`. `listing_feed_rows` and
-`listing_feed_shards` hold the staged data and per-shard status;
-`listing_feed_provenance` holds source attribution.
+`catalog/status.json` in the object store: `last_attempt_at`,
+`last_attempt_status` (`running` → `published` / `failed`), `last_success_at`,
+`last_manifest_id`, `last_generation`, `last_row_count`, `last_error`,
+`last_duration_seconds`, `last_timings`. `/health` reads it, so a failed
+publication is visible without a database query. No run rows are written to
+PostgreSQL.
 
-Publication itself is one transaction: the new generation becomes visible by
-flipping the published run, so concurrent readers see either the old snapshot
-or the new one, never a mixture. A failed gate leaves the previous publication
-untouched and the API keeps serving it.
+## 6. First publication
 
-## 6. First expanded publication
+After the code is deployed with `CATALOG_STORE` configured:
 
-Pick one, after the new code is deployed:
+```bash
+cd /app && python ingest.py --json            # validate only, writes nothing
+cd /app && python ingest.py --publish --json  # stage, gate, build, publish
+```
 
-- **Wait for the hour.** The cron fires at `:00` and publishes if the release
-  manifest has moved.
-- **Run it once by hand** in the Railway service shell (never in a browser
-  request, and never against a database you have not identified first):
+Expect ~45 s on a warm container. The scheduler will also publish at the next
+`:00` if the manifest changed.
 
-  ```bash
-  cd /app && python ingest.py --json            # validate only, writes nothing
-  cd /app && python ingest.py --publish --json  # stage, gate, publish
-  ```
+## 7. Confirm the target before anything else
 
-`--json` is the machine-readable report; without it the CLI prints the same
-numbers. Expect roughly 45–90 s on a warm container.
-
-## 7. Confirm the right database before anything else
-
-The deployment that matters is the one carrying this code plus the
-`DATABASE_URL` it reads.
-
-1. In Railway, open the API service variables and read `DATABASE_URL`. Its host
-   looks like `aws-0-<region>.pooler.supabase.com` or `db.<project-ref>.supabase.co`.
-2. Note `<project-ref>`.
-3. In Supabase, confirm the project whose ref matches contains the rows you
-   expect:
+1. Read `DATABASE_URL` on the service; note the Supabase `<project-ref>`.
+2. Read `CATALOG_STORE` / `R2_BUCKET`; confirm they are the bucket you mean.
+3. In Supabase, confirm the ref contains the data you expect:
 
    ```sql
    select count(*) as rows, max(last_seen_at) as newest_seen from internships;
    ```
 
-If the refs differ, the deploy cannot fix the feed you were looking at. Stop
-and correct the variable first.
+The catalog no longer reads `internships`; this only tells you whether you are
+looking at the database you thought.
 
-## 8. Verify the publication worked
-
-Run these in order; each depends on the previous.
-
-```sql
--- 1. the run itself
-select id, status, started_at, published_at, rows_unique,
-       left(coalesce(error, ''), 120) as error
-from listing_feed_runs
-order by id desc
-limit 5;
-
--- 2. exactly one published run at any time
-select count(*) from listing_feed_runs where status = 'published';
-
--- 3. the served table
-select count(*) as rows,
-       max(last_seen_at) as newest_seen,
-       max(last_seen_at) > now() - interval '26 hours' as fresh
-from internships;
-
--- 4. provenance, if migrations/0002_category_source.sql was applied
-select category_source, count(*) from internships group by 1 order by 2 desc;
-```
-
-Then the API:
+## 8. Verify the publication
 
 ```bash
-curl -s https://api.searchtern.net/health -H "X-API-Key: $KEY" | jq '{
-  status, last_publication, last_run_status, last_row_count, data_age_hours, last_error
+curl -s https://api.searchtern.net/health | jq '{
+  status, catalog_generation, catalog_state, catalog_rows,
+  last_attempt, last_success, data_age_hours, last_error
 }'
-curl -s -o /dev/null -D - https://api.searchtern.net/dataset -H "X-API-Key: $KEY" \
+curl -s -o /dev/null -D - https://api.searchtern.net/dataset \
   | grep -iE 'x-dataset-count|x-dataset-version|etag'
 ```
 
-Expected after the first expanded publish: `status: healthy`, `last_run_status:
-published`, `last_row_count` near 79k, `x-dataset-count` matching the table, and
-a `x-dataset-version` different from the pre-deploy one.
+Expected: `status: healthy`, `catalog_state: ready`, `catalog_rows` near the feed
+size, `x-dataset-count` equal to it.
+
+Then spot-check `/recent`, `/jobs/<id>`, `/keywords?searchterm=software`,
+`/location?searchterm=austin`, `/company?name=Acme`, `/sitemap.xml`.
 
 ## 9. Reading a bad run
 
 | Symptom | Meaning | Action |
 | --- | --- | --- |
-| `status: staging`, started hours ago | Worker died mid-run | Next run marks it `abandoned`; nothing to do |
-| `status: failed`, error mentions a gate (`unique rows … < 1000`) | The feed shrank below the gate | Inspect the release manifest; do not bypass the gate |
-| `status: failed`, `HTTP 404 for shard` / `sha256 mismatch` | Bad or partially uploaded release | Wait for the next manifest, or roll back a feed release |
-| `status: failed`, `column "category_source" does not exist` | Schema not initialized | Should be impossible — `ensure_schema()` adds it; report if seen |
-| `/health` `status: stale` with a recent `last_publication` | Clock/DSN confusion or reads hitting another database | Recheck section 7 |
-| `/update` returns 409 | A run is already in flight | Wait for it; the scheduler and `/update` share one lock |
+| `last_attempt_status: running` for hours | publisher died mid-run | next run proceeds (the lock died with the connection); check the process |
+| `failed`, error mentions a gate | feed shrank below a gate | inspect the release manifest; do not bypass the gate |
+| `failed`, `HTTP 404 for shard` / `checksum` | bad or partial release | wait for the next manifest |
+| `/health` `degraded`, `catalog_state: degraded` | this worker could not load the pointer's generation | check storage access; it keeps serving its loaded generation |
+| catalog endpoints answer 503 | no generation loaded at all | check `CATALOG_STORE` and that a publication exists |
+| `/update` returns 409 | a run is in flight | wait; the scheduler and `/update` share the lock |
 
-A failed run never needs manual cleanup to unblock the next one: the lock is
-released, the run recorded, and the previous publication stays live.
+A failed run never needs manual cleanup: the lock is released, the pointer is
+unchanged, the previous generation keeps serving.
 
 ## 10. Rollback
 
-Application code: revert the merge that deployed this change on `main` and let
-Railway redeploy. Reverting to `scraper.py` also needs the crontab-equivalent
-scheduler entry back — the revert restores it as it was.
+Pointer:
 
-Feed: `python ingest.py --rollback <run_id>` restores the staged rows of an
-earlier published run (the last two are kept). It is a publication in its own
-right, so verify with the queries in section 8 afterwards.
+```bash
+python -c "import catalog_store, ingest; s=catalog_store.open_store(); \
+print(ingest.rollback(s, '<previous-generation>'))"
+```
 
-Schema: no down-migration is required. `category_source` is nullable and
-ignored by older readers; the feed tables are additive.
+then restart or wait one refresh interval. `catalog_store.generations(store)`
+lists what is retained (three by default).
 
-## 11. Do not assume the first hourly run restores the old data
+Application code: revert the deploy. The pre-migration code reads PostgreSQL, so
+only revert if `internships` still holds a feed you are willing to serve.
 
-Deploying the scheduler and running the first expanded publication are separate
-events, and the database you happened to query may not be the one Railway
-writes to. Section 7 is the gate on both.
+## 11. Worker topology
 
-## 12. Worker topology
-
-The scheduler runs inside each API process. With N workers or replicas you get
-N cron firings per hour; the advisory lock makes one publish and the rest skip
-with a log line. That is correct but wasteful, and every worker also carries
-the ~311 MB warm dataset cache measured locally, so keep one uvicorn worker
-unless the deployment has memory headroom. Verify the actual worker count in
-the deploy configuration; this repository does not pin it.
+The scheduler runs inside each API process. With N workers you get N cron
+firings per hour; the advisory lock makes one publish and the rest skip. Each
+worker also caches one SQLite generation (~450 MB on disk, ~30 MB RSS during
+activation), so size disk per worker, not per service.

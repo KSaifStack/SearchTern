@@ -11,14 +11,15 @@ Full local setup (env vars, database, `start.sh`) lives in [dev.md](dev.md). Sho
 ```bash
 # backend
 cd backend && pip install -r requirements.txt
-python -m uvicorn api:app --reload      # http://localhost:8000
+# CATALOG_STORE is mandatory; there is no default.
+CATALOG_STORE=local python -m uvicorn api:app --reload   # http://localhost:8000
 
 # frontend
 cd frontend && npm install
 npm run dev                             # http://localhost:5173
 ```
 
-You need `backend/.env` with `API_KEY` and `DATABASE_URL`, plus `frontend/.env.local` with `VITE_API_KEY`. Both are gitignored — never commit them, and never paste a real key into an issue or PR.
+You need `backend/.env` with `API_KEY`, `DATABASE_URL` and `CATALOG_STORE` (`local` for a checkout; see [docs/catalog-architecture.md](docs/catalog-architecture.md)), plus `frontend/.env.local` with `VITE_API_KEY`. Both are gitignored — never commit them, and never paste a real key into an issue or PR.
 
 ## Where things live
 

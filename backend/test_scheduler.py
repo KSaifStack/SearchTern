@@ -34,8 +34,49 @@ from test_ingest import feed, row
 TEST_DB_URL = os.environ.get("SEARCHTERN_TEST_DATABASE_URL")
 
 
+def fake_repo(rows):
+    """Patch the process-wide catalog repository with a canned /update body."""
+    repository = mock.Mock()
+    repository.recent.return_value = rows
+    return mock.patch.object(api.catalog_repo, "repo", return_value=repository)
+
+
 def one_row_feed():
     return feed([[row(), row(role="Backend Engineer Intern", link="https://boards.greenhouse.io/acme/2")]])
+
+
+class ServeRoleTests(unittest.TestCase):
+    """CATALOG_ROLE=serve must not be able to publish a catalog."""
+
+    def test_serve_role_does_not_register_the_publisher(self):
+        # The scheduler is process-global, so a previous test may have added it.
+        try:
+            api.scheduler.remove_job("ingest")
+        except Exception:  # noqa: BLE001 - absent is the starting state we want
+            pass
+        api.register_jobs(publish=False)
+        ids = {job.id for job in api.scheduler.get_jobs()}
+        self.assertNotIn("ingest", ids)
+        self.assertIn("digest", ids)
+        api.register_jobs()
+        self.assertIn("ingest", {job.id for job in api.scheduler.get_jobs()})
+
+    def test_serve_role_refuses_the_update_endpoint(self):
+        from fastapi import HTTPException
+        from starlette.requests import Request
+
+        request = Request({"type": "http", "method": "POST", "path": "/update",
+                           "headers": [], "client": ("127.0.0.1", 1234),
+                           "query_string": b""})
+        with mock.patch.object(api, "SERVE_ONLY", True):
+            with self.assertRaises(HTTPException) as caught:
+                api.update_base(request, verified=True)
+        self.assertEqual(caught.exception.status_code, 409)
+
+    def test_serve_role_refuses_to_ingest(self):
+        with mock.patch.object(api, "SERVE_ONLY", True):
+            with self.assertRaises(ingest.IngestError):
+                api.run_ingest()
 
 
 class SchedulerWiringTests(unittest.TestCase):
@@ -43,8 +84,8 @@ class SchedulerWiringTests(unittest.TestCase):
 
     def test_the_hourly_job_runs_the_canonical_ingest(self):
         with mock.patch.object(
-            api.ingest, "ingest", return_value={"status": "published", "published": 1234, "run_id": 7}
-        ) as run, mock.patch.object(api.read_db, "invalidate_cache") as invalidate:
+            api.ingest, "ingest", return_value={"status": "published", "published": 1234, "generation": "gen-7"}
+        ) as run, mock.patch.object(api, "refresh_after_publication") as invalidate:
             api.scheduled_ingest()
         run.assert_called_once_with(publish=True)
         invalidate.assert_called_once()
@@ -59,7 +100,7 @@ class SchedulerWiringTests(unittest.TestCase):
     def test_the_legacy_scraper_is_not_reachable_from_the_scheduler(self):
         with mock.patch("subprocess.run") as subprocess_run, mock.patch.object(
             api.ingest, "ingest", return_value={"status": "published", "published": 1}
-        ), mock.patch.object(api.read_db, "invalidate_cache"):
+        ), mock.patch.object(api, "refresh_after_publication"):
             api.scheduled_ingest()
         subprocess_run.assert_not_called()
         self.assertFalse(hasattr(api, "run_scrape"), "the scraper entry point must stay gone")
@@ -67,14 +108,14 @@ class SchedulerWiringTests(unittest.TestCase):
     def test_a_busy_ingestion_is_skipped_quietly(self):
         with mock.patch.object(
             api.ingest, "ingest", side_effect=api.ingest.IngestBusy("another run holds the lock")
-        ), mock.patch.object(api.read_db, "invalidate_cache") as invalidate:
+        ), mock.patch.object(api, "refresh_after_publication") as invalidate:
             api.scheduled_ingest()
         invalidate.assert_not_called()
 
     def test_a_failed_run_is_logged_and_never_refreshes_the_cache(self):
         with mock.patch.object(
             api.ingest, "ingest", side_effect=api.ingest.IngestError("unique rows 12 < 1000")
-        ), mock.patch.object(api.read_db, "invalidate_cache") as invalidate, self.assertLogs(
+        ), mock.patch.object(api, "refresh_after_publication") as invalidate, self.assertLogs(
             "api", level="ERROR"
         ) as logs:
             api.scheduled_ingest()
@@ -83,8 +124,8 @@ class SchedulerWiringTests(unittest.TestCase):
 
     def test_an_unchanged_feed_does_not_refresh_the_cache(self):
         with mock.patch.object(
-            api.ingest, "ingest", return_value={"status": "unchanged", "run_id": 3}
-        ), mock.patch.object(api.read_db, "invalidate_cache") as invalidate:
+            api.ingest, "ingest", return_value={"status": "unchanged", "generation": "gen-3"}
+        ), mock.patch.object(api, "refresh_after_publication") as invalidate:
             api.scheduled_ingest()
         invalidate.assert_not_called()
 
@@ -101,9 +142,7 @@ class ManualUpdateTests(unittest.TestCase):
     def test_update_publishes_through_the_canonical_ingest(self):
         with mock.patch.object(
             api.ingest, "ingest", return_value={"status": "published", "published": 5}
-        ) as run, mock.patch.object(api.read_db, "invalidate_cache") as invalidate, mock.patch.object(
-            api.read_db, "recent_internships", return_value=[{"id": 1}]
-        ):
+        ) as run, mock.patch.object(api, "refresh_after_publication") as invalidate, fake_repo([{"id": 1}]):
             res = self.client.post("/update", headers=self.headers)
         self.assertEqual(res.status_code, 200)
         self.assertEqual(res.json(), {"result": [{"id": 1}]})
@@ -112,10 +151,8 @@ class ManualUpdateTests(unittest.TestCase):
 
     def test_unchanged_feed_still_answers_with_the_current_listings(self):
         with mock.patch.object(
-            api.ingest, "ingest", return_value={"status": "unchanged", "run_id": 4}
-        ), mock.patch.object(api.read_db, "invalidate_cache") as invalidate, mock.patch.object(
-            api.read_db, "recent_internships", return_value=[{"id": 2}]
-        ):
+            api.ingest, "ingest", return_value={"status": "unchanged", "generation": "gen-4"}
+        ), mock.patch.object(api, "refresh_after_publication") as invalidate, fake_repo([{"id": 2}]):
             res = self.client.post("/update", headers=self.headers)
         self.assertEqual(res.status_code, 200)
         self.assertEqual(res.json(), {"result": [{"id": 2}]})
@@ -148,19 +185,20 @@ class ConcurrentIngestTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.conn = psycopg2.connect(TEST_DB_URL, connect_timeout=10)
-        ingest.ensure_schema(cls.conn)
 
     @classmethod
     def tearDownClass(cls):
         cls.conn.close()
 
     def setUp(self):
+        import tempfile
+
+        import catalog_store
+
+        self.store = catalog_store.LocalStore(tempfile.mkdtemp(prefix="catalog-store-"))
+        self.cache = tempfile.mkdtemp(prefix="catalog-cache-")
         with self.conn.cursor() as cur:
-            cur.execute(
-                "TRUNCATE internships, listing_feed_rows, listing_feed_shards, "
-                "listing_feed_runs, listing_feed_provenance, pruned_job_ids "
-                "RESTART IDENTITY CASCADE"
-            )
+            cur.execute("SELECT pg_advisory_unlock_all()")
         self.conn.commit()
 
     def test_two_triggers_cannot_publish_at_once(self):
@@ -180,7 +218,8 @@ class ConcurrentIngestTests(unittest.TestCase):
         def first_run():
             try:
                 outcome["report"] = ingest.ingest(
-                    conn=conn_a, fetch=blocked_fetch, publish=True, gates=Gates(min_unique=1)
+                    conn=conn_a, fetch=blocked_fetch, publish=True,
+                    gates=Gates(min_unique=1), store=self.store, cache_root=self.cache,
                 )
             except Exception as exc:  # surfaced by the assertions below
                 outcome["error"] = exc
@@ -190,50 +229,47 @@ class ConcurrentIngestTests(unittest.TestCase):
         self.assertTrue(reached.wait(20), "the first ingest never reached the feed")
 
         with self.assertRaises(ingest.IngestBusy):
-            ingest.ingest(database_url=TEST_DB_URL, fetch=fetch, publish=True, gates=Gates(min_unique=1))
+            ingest.ingest(database_url=TEST_DB_URL, fetch=fetch, publish=True,
+                          gates=Gates(min_unique=1), store=self.store, cache_root=self.cache)
 
         release.set()
         thread.join(30)
         conn_a.close()
         self.assertNotIn("error", outcome, outcome.get("error"))
         self.assertEqual(outcome["report"]["status"], "published")
-        with self.conn.cursor() as cur:
-            cur.execute("SELECT count(*) FROM listing_feed_runs WHERE status = 'published'")
-            self.assertEqual(cur.fetchone()[0], 1)
 
     def test_a_failed_run_releases_the_lock(self):
         fetch, _ = one_row_feed()
         with self.assertRaises(ingest.IngestError):
-            ingest.ingest(
-                database_url=TEST_DB_URL, fetch=fetch, publish=True, gates=Gates(min_unique=50)
-            )
-        report = ingest.ingest(
-            database_url=TEST_DB_URL, fetch=fetch, publish=True, gates=Gates(min_unique=1)
-        )
+            ingest.ingest(database_url=TEST_DB_URL, fetch=fetch, publish=True,
+                          gates=Gates(min_unique=50), store=self.store, cache_root=self.cache)
+        report = ingest.ingest(database_url=TEST_DB_URL, fetch=fetch, publish=True,
+                               gates=Gates(min_unique=1), store=self.store, cache_root=self.cache)
         self.assertEqual(report["status"], "published")
 
-    def test_ingest_creates_its_schema_on_an_old_database(self):
+    def test_schema_helper_is_additive_and_no_longer_creates_staging(self):
+        # The full-feed staging tables have no writer left. ensure_schema keeps
+        # the legacy scraper tables working and must not recreate the staging
+        # subsystem behind everyone's back.
         with self.conn.cursor() as cur:
-            cur.execute(
-                "DROP TABLE IF EXISTS listing_feed_rows, listing_feed_shards, "
-                "listing_feed_provenance, listing_feed_runs, pruned_job_ids CASCADE"
-            )
             cur.execute("ALTER TABLE internships DROP COLUMN IF EXISTS category_source")
+            cur.execute("DROP TABLE IF EXISTS listing_feed_rows, listing_feed_shards, "
+                        "listing_feed_runs, listing_feed_provenance CASCADE")
         self.conn.commit()
 
-        fetch, _ = one_row_feed()
-        report = ingest.ingest(
-            database_url=TEST_DB_URL, fetch=fetch, publish=True, gates=Gates(min_unique=1)
-        )
-        self.assertEqual(report["status"], "published")
+        ingest.ensure_schema(self.conn)
+
         with self.conn.cursor() as cur:
             cur.execute(
                 "SELECT 1 FROM information_schema.columns "
                 "WHERE table_name = 'internships' AND column_name = 'category_source'"
             )
-            self.assertIsNotNone(cur.fetchone(), "ensure_schema must add the provenance column")
-            cur.execute("SELECT count(*) FROM internships")
-            self.assertEqual(cur.fetchone()[0], 2, "both distinct rows of the feed published")
+            self.assertIsNotNone(cur.fetchone(), "ensure_schema must keep the legacy columns")
+            cur.execute(
+                "SELECT tablename FROM pg_tables WHERE schemaname = 'public' "
+                "AND tablename LIKE 'listing_feed_%'"
+            )
+            self.assertEqual(cur.fetchall(), [], "staging tables must not be recreated")
 
 
 if __name__ == "__main__":

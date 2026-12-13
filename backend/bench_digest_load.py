@@ -39,17 +39,43 @@ def rss_mb() -> float:
     return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
 
 
+def _publish_bench_catalog() -> None:
+    """Build the listings the digest ranks, as a catalog generation.
+
+    For You reads the published catalog now, so the benchmark seeds a
+    generation instead of writing rows into PostgreSQL.
+    """
+    import tempfile
+
+    import catalog
+    import catalog_build
+    import catalog_repo
+    import catalog_store
+
+    rows = []
+    for company, role, location, job_type, days in JOBS:
+        for index in range(8):
+            link = f"https://jobs.test/{company}/{index}"
+            rows.append({
+                "company": company, "role": role, "location": location, "date": days,
+                "link": link, "type": job_type, "season": "2027", "ats": "",
+                "category": "", "visa_sponsor": False, "has_overview": False,
+                "last_seen_at": "2027-01-01T00:00:00+00:00", "description": None,
+                "id": abs(hash(link)) % 2_000_000_000 + 1,
+            })
+    store = catalog_store.LocalStore(tempfile.mkdtemp(prefix="digest-store-"))
+    cache = tempfile.mkdtemp(prefix="digest-cache-")
+    artifacts, meta = catalog_build.build(rows)
+    catalog_store.publish(store, "digest-bench", artifacts, meta)
+    repository = catalog_repo.configure(
+        catalog_repo.CatalogRepository(catalog.ActiveCatalog(store, cache))
+    )
+    repository.load()
+
+
 def reset(conn, size: int) -> None:
     with conn.cursor() as cur:
         cur.execute("TRUNCATE foryou_profiles, foryou_sent, foryou_digest_claims")
-        cur.execute("DELETE FROM internships")
-        for company, role, location, job_type, days in JOBS:
-            for index in range(8):
-                cur.execute(
-                    "INSERT INTO internships (company, role, location, date, link, type, season, category) "
-                    "VALUES (%s, %s, %s, %s, %s, %s, '2027', %s) ON CONFLICT DO NOTHING",
-                    (company, role, location, days, f"https://jobs.test/{company}/{index}", job_type, ""),
-                )
         rows = [
             (f"user-{index}", f"user{index}@example.test", json.dumps({}), True,
              uuid.uuid4().hex)
@@ -61,7 +87,7 @@ def reset(conn, size: int) -> None:
             rows,
         )
     conn.commit()
-    read_db.invalidate_cache()
+    _publish_bench_catalog()
 
 
 def run_size(conn, size: int, sent: list[str]) -> dict:

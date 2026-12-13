@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 import api
 import read_db
 import scraper
+import catalog_store
 
 
 class FakeCursor:
@@ -107,19 +108,25 @@ class MemoryFixTests(unittest.TestCase):
         self.assertTrue(connection.closed)
 
     def test_list_projection_reports_overview_without_shipping_description(self):
-        # The feed needs to know whether a listing has an overview, but must not
-        # carry the description text: it is projected only as a boolean flag.
-        self.assertIn("has_overview", read_db._JOB_LIST_COLUMNS)
-        self.assertIn("visa_sponsor", read_db._JOB_LIST_COLUMNS)
-        self.assertIn("company", read_db._JOB_LIST_COLUMNS)
-        self.assertNotRegex(read_db._JOB_LIST_COLUMNS, r"(?:^|,)s*descriptions*(?:,|$)")
+        # The listings feed needs to know whether a job has an overview, but must
+        # not carry the description text: the catalog projects it as a boolean.
+        import catalog
+
+        self.assertIn("has_overview", catalog.JOB_COLUMNS)
+        self.assertIn("visa_sponsor", catalog.JOB_COLUMNS)
+        self.assertIn("company", catalog.JOB_COLUMNS)
+        self.assertNotIn("description", catalog.JOB_COLUMNS)
 
     def test_recent_endpoint_preserves_sponsorship_flag(self):
-        client = TestClient(api.app, raise_server_exceptions=False)
-        with patch.object(read_db, "recent_internships", return_value=[
-            {"id": 123, "company": "Example", "visa_sponsor": True, "has_overview": True}
-        ]):
+        import catalog_fixtures
+        import catalog_repo
+
+        catalog_fixtures.install([catalog_fixtures.job(123, company="Example", visa_sponsor=True)])
+        try:
+            client = TestClient(api.app, raise_server_exceptions=False)
             response = client.get("/recent")
+        finally:
+            catalog_repo.reset()
 
         self.assertEqual(response.status_code, 200)
         self.assertIs(response.json()["result"][0]["visa_sponsor"], True)
@@ -128,12 +135,18 @@ class MemoryFixTests(unittest.TestCase):
         calls = []
         original = api.scraper.update_database
         api.scraper.update_database = lambda: calls.append("scrape")
+        # CATALOG_STORE is mandatory, so startup needs an explicit local store.
+        import tempfile
+
+        env = {"CATALOG_STORE": "local",
+               "CATALOG_LOCAL_ROOT": tempfile.mkdtemp(prefix="startup-catalog-")}
         try:
             async def run_lifespan():
                 async with api.lifespan(api.app):
                     await asyncio.sleep(0)
 
-            asyncio.run(run_lifespan())
+            with patch.dict(os.environ, env):
+                asyncio.run(run_lifespan())
         finally:
             api.scraper.update_database = original
         self.assertEqual(calls, [])
@@ -143,7 +156,7 @@ class MemoryFixTests(unittest.TestCase):
         # in-process, so no second copy of the dataset can be built elsewhere.
         with patch("subprocess.run") as run, patch.object(
             api.ingest, "ingest", return_value={"status": "published", "published": 1}
-        ), patch.object(api.read_db, "invalidate_cache"):
+        ), patch.object(api, "refresh_after_publication"):
             api.scheduled_ingest()
         run.assert_not_called()
 
@@ -159,48 +172,6 @@ class WriteAmplificationTests(unittest.TestCase):
         sql = scraper._PRUNE_MISSING_SQL
         self.assertIn("scrape_seen", sql)
         self.assertNotIn("last_seen_at <", sql)
-
-
-class RunMarkerTests(unittest.TestCase):
-    def test_last_scrape_at_prefers_the_run_marker(self):
-        marker = object()
-
-        class FakeReadCursor:
-            def __init__(self):
-                self.query = ""
-                self.row = (marker,)
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *args):
-                return False
-
-            def execute(self, query, params=None):
-                self.query = query
-
-            def fetchone(self):
-                return self.row
-
-        class FakeReadConnection:
-            def __init__(self):
-                self.cursor_obj = FakeReadCursor()
-                self.closed = False
-
-            def cursor(self):
-                return self.cursor_obj
-
-            def rollback(self):
-                pass
-
-            def close(self):
-                self.closed = True
-
-        connection = FakeReadConnection()
-        with patch.object(read_db, "get_conn", return_value=connection):
-            self.assertIs(read_db.last_scrape_at(), marker)
-        self.assertIn("scrape_runs", connection.cursor_obj.query)
-        self.assertTrue(connection.closed)
 
 
 class SearchTernFeedTests(unittest.TestCase):
@@ -325,27 +296,57 @@ class DedupeTests(unittest.TestCase):
         self.assertEqual(scraper.dedupe_jobs([a, b])[0]["category"], "Software Engineering")
 
 
-class PrunedJobTests(unittest.TestCase):
-    def test_pulled_listing_answers_410_and_unknown_id_answers_404(self):
-        client = TestClient(api.app, raise_server_exceptions=False)
-        with patch.object(read_db, "get_internship", return_value=None), patch.object(
-            read_db, "job_pruned", return_value=True
-        ):
-            self.assertEqual(client.get("/jobs/12345").status_code, 410)
-        with patch.object(read_db, "get_internship", return_value=None), patch.object(
-            read_db, "job_pruned", return_value=False
-        ):
-            self.assertEqual(client.get("/jobs/12345").status_code, 404)
-        job = {"id": 12345, "company": "Example", "role": "Intern", "location": "NY, NY", "date": "0"}
-        with patch.object(read_db, "get_internship", return_value=job):
+class JobDetailTests(unittest.TestCase):
+    def test_unknown_id_answers_404_and_a_live_id_answers_200(self):
+        # Ids are content-derived, so a listing that left the feed is simply
+        # absent; there is no tombstone table and no 410 to distinguish.
+        import catalog_fixtures
+        import catalog_repo
+
+        catalog_fixtures.install([catalog_fixtures.job(12345, company="Example")])
+        try:
+            client = TestClient(api.app, raise_server_exceptions=False)
+            self.assertEqual(client.get("/jobs/999999").status_code, 404)
             self.assertEqual(client.get("/jobs/12345").json()["result"]["id"], 12345)
+        finally:
+            catalog_repo.reset()
+
+
+def catalog_store_empty():
+    import tempfile
+
+    import catalog_store
+
+    return catalog_store.LocalStore(tempfile.mkdtemp(prefix="empty-catalog-"))
+
+
+class MissingCatalogTests(unittest.TestCase):
+    def test_endpoints_answer_503_not_an_empty_catalog(self):
+        import catalog_repo
+
+        catalog_repo.configure(catalog_repo.build(
+            cache_dir=Path(os.environ.get("TMPDIR", "/tmp")) / "searchtern-empty-catalog",
+            store=catalog_store_empty(),
+        ))
+        try:
+            client = TestClient(api.app, raise_server_exceptions=False)
+            self.assertEqual(client.get("/count").status_code, 503)
+        finally:
+            catalog_repo.reset()
 
 
 class SitemapTests(unittest.TestCase):
     def test_sitemap_lists_every_live_job_and_nothing_else(self):
-        jobs = [{"id": 111}, {"id": 222}, {"id": 333}]
-        with patch.object(read_db, "recent_internships", return_value=jobs):
+        import catalog_fixtures
+        import catalog_repo
+
+        catalog_fixtures.install([
+            catalog_fixtures.job(111), catalog_fixtures.job(222), catalog_fixtures.job(333),
+        ])
+        try:
             body = TestClient(api.app).get("/sitemap.xml").text
+        finally:
+            catalog_repo.reset()
         self.assertIn("<loc>https://searchtern.net/</loc>", body)
         self.assertIn("<loc>https://searchtern.net/jobs</loc>", body)
         ids = re.findall(r"/jobs/(\d+)</loc>", body)
