@@ -138,13 +138,14 @@ class MemoryFixTests(unittest.TestCase):
             api.scraper.update_database = original
         self.assertEqual(calls, [])
 
-    def test_scrape_runs_in_child_process(self):
-        with patch.object(api.subprocess, "run") as run:
-            run.return_value.returncode = 0
-            api.run_scrape()
-        command = run.call_args.args[0]
-        self.assertEqual(command[0], sys.executable)
-        self.assertEqual(command[1], str(Path(api.__file__).with_name("scraper.py")))
+    def test_scheduled_ingestion_does_not_spawn_a_child_process(self):
+        # The legacy scraper ran as a subprocess. The canonical ingest publishes
+        # in-process, so no second copy of the dataset can be built elsewhere.
+        with patch("subprocess.run") as run, patch.object(
+            api.ingest, "ingest", return_value={"status": "published", "published": 1}
+        ), patch.object(api.read_db, "invalidate_cache"):
+            api.scheduled_ingest()
+        run.assert_not_called()
 
 
 class WriteAmplificationTests(unittest.TestCase):
