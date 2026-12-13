@@ -293,9 +293,11 @@ class DeliveryTests(unittest.TestCase):
         return FakeConnection(FakeCursor(rows=rows))
 
     def test_a_worker_that_loses_the_claim_sends_nothing(self):
-        with patch.object(foryou, "claim_digest", return_value=False), patch.object(
-            foryou, "_send"
-        ) as send:
+        # The connection is faked too: _deliver_one opens one before claiming,
+        # so leaving it real made this test depend on a local database.
+        with patch.object(foryou.read_db, "get_conn", return_value=self.conn()), patch.object(
+            foryou, "claim_digest", return_value=False
+        ), patch.object(foryou, "_send") as send:
             result = foryou._deliver_one(self.row(), [])
         self.assertEqual(result, "claimed_elsewhere")
         send.assert_not_called()
