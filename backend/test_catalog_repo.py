@@ -109,7 +109,7 @@ class ReadTests(RepositoryCase):
         # Compare content, not compressed bytes: gzip headers carry a
         # timestamp, so byte equality splits whichever side of a second the
         # build lands on.
-        self.assertEqual(gzip.decompress(dataset["gzip"]).decode(), dataset["raw"])
+        self.assertEqual(gzip.decompress(dataset["gzip"]), dataset["raw"])
         sitemap = repository.sitemap()
         for job_id in (1, 2, 3):
             self.assertIn(f"https://searchtern.net/jobs/{job_id}".encode(), sitemap)
