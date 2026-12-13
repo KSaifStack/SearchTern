@@ -18,6 +18,7 @@ import json
 import re
 import time
 from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 
 MANIFEST_URL = (
     "https://github.com/KSaifStack/SearchTern-Listings/releases/download/feed-latest/manifest.json"
@@ -28,6 +29,10 @@ DEFAULT_TIMEOUT = 120
 DEFAULT_ATTEMPTS = 3
 DEFAULT_BACKOFF = 1.5
 MAX_BACKOFF = 20.0
+# A Retry-After header is honoured, but never unboundedly: a publisher cannot
+# ask us to sleep for hours inside a scheduled ingestion.
+RETRY_AFTER_DEFAULT = 5.0
+MAX_RETRY_AFTER = 60.0
 
 _SHA16_RE = re.compile(r"^[0-9a-f]{16}$")
 JOB_TYPES = ("internship", "newgrad")
@@ -51,6 +56,47 @@ class FeedError(Exception):
     """The published feed is missing, malformed, or failed validation."""
 
 
+class RateLimited(FeedError):
+    """A 429 from the feed host, carrying the wait it asked for (if any).
+
+    Its own type so the retry loop can honour ``Retry-After`` instead of
+    applying its own backoff, while every caller that already handles
+    ``FeedError`` keeps working unchanged.
+    """
+
+    def __init__(self, message: str, retry_after: float | None = None):
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
+def parse_retry_after(value, now: datetime | None = None) -> float | None:
+    """Seconds to wait, from a Retry-After header in either permitted form.
+
+    RFC 9110 allows delta-seconds or an HTTP-date; both appear in the wild.
+    Junk, a missing header, or a date in the past all yield ``None``/``0``, and
+    every result is capped by ``MAX_RETRY_AFTER``.
+    """
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        return max(0.0, min(float(text), MAX_RETRY_AFTER))
+    except ValueError:
+        pass
+    try:
+        when = parsedate_to_datetime(text)
+    except (TypeError, ValueError):
+        return None
+    if when is None:
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    reference = now or datetime.now(timezone.utc)
+    return max(0.0, min((when - reference).total_seconds(), MAX_RETRY_AFTER))
+
+
 # ── transport ────────────────────────────────────────────────────────────────
 
 
@@ -59,6 +105,10 @@ def http_get(url: str, timeout: int = DEFAULT_TIMEOUT) -> bytes:
     import requests  # imported here so importing this module needs no network stack
 
     response = requests.get(url, timeout=timeout, headers={"Accept-Encoding": "identity"})
+    if response.status_code == 429:
+        raise RateLimited(
+            f"HTTP 429 for {url}", parse_retry_after(response.headers.get("Retry-After"))
+        )
     if response.status_code != 200:
         raise FeedError(f"HTTP {response.status_code} for {url}")
     check_body_length(response.content, response.headers, url)
@@ -103,8 +153,14 @@ def download(
     """
     last_error: Exception | None = None
     for attempt in range(1, attempts + 1):
+        wait: float | None = None
         try:
             return fetch(url)
+        except RateLimited as exc:
+            # Honour the publisher's requested delay; this is not a broken
+            # request, it is a throttled one.
+            last_error = exc
+            wait = exc.retry_after
         except FeedError as exc:
             last_error = exc
             if _is_permanent(exc) and not (transient_not_found and "HTTP 404" in str(exc)):
@@ -112,7 +168,8 @@ def download(
         except Exception as exc:  # timeouts, connection resets, TLS errors
             last_error = exc
         if attempt < attempts:
-            sleep(min(backoff ** attempt, MAX_BACKOFF))
+            delay = wait if wait is not None else backoff ** attempt
+            sleep(min(delay, MAX_RETRY_AFTER))
     raise FeedError(f"giving up on {url} after {attempts} attempts: {last_error}")
 
 
