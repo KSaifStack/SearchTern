@@ -121,8 +121,8 @@ export default function ForYouOnboarding({ initial, defaultEmail, onClose, onSav
       notifications.show({
         title: 'Your For You feed is ready',
         message: p.digestOptIn
-          ? `We'll email your top ${p.dailyCount} match${p.dailyCount === 1 ? '' : 'es'} each morning.`
-          : 'Open For You on the Internships page to see them.',
+          ? `We'll email your top ${p.dailyCount} match${p.dailyCount === 1 ? '' : 'es'} about every 3 days.`
+          : 'Open For You on the Listings page to see them.',
         color: 'teal',
         icon: <CheckCircleIcon size={18} weight="fill" />,
       })
@@ -147,7 +147,7 @@ export default function ForYouOnboarding({ initial, defaultEmail, onClose, onSav
       classNames={{ content: 'fy-modal' }}
     >
       <p className="fy-modal-sub">
-        A few questions so we can surface the internships and new-grad roles that fit you, on the site and, if you want, in one email a day.
+        A few questions so we can surface the listings and new-grad roles that fit you, on the site and, if you want, in an email every few days.
       </p>
 
       <Stepper active={step} onStepClick={i => i < step && setStep(i)} size="xs" className="fy-stepper">
@@ -289,8 +289,8 @@ export default function ForYouOnboarding({ initial, defaultEmail, onClose, onSav
                 size="md"
                 checked={p.digestOptIn}
                 onChange={e => set('digestOptIn', e.currentTarget.checked)}
-                label="Email me my matches each morning"
-                description={`Sent to ${user?.email ?? (p.email || 'your email')}. One email a day, only when there's a new match. Unsubscribe any time from the email.`}
+                label="Email me my matches every few days"
+                description={`Sent to ${user?.email ?? (p.email || 'your email')}. One email every 3 days at most, only when there's a new match. Unsubscribe any time from the email.`}
               />
               {p.digestOptIn && (
                 <NumberInput

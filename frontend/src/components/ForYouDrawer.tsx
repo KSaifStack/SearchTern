@@ -6,8 +6,8 @@ import {
   BookmarkSimpleIcon, CheckIcon, EnvelopeSimpleIcon, PencilSimpleIcon, SparkleIcon, WarningCircleIcon,
 } from '@phosphor-icons/react'
 import { useAuth } from './AuthContext'
-import { useForYou } from './ForYouContext'
-import { useTracker } from './TrackerContext'
+import { useForYou } from './useForYou'
+import { useTracker } from './useTracker'
 import { CompanyFavicon } from './CompanyFavicon'
 import { trimLocations } from '../utils/locationFilter'
 import {
@@ -36,7 +36,7 @@ function EmailPreview({ matches, count, to }: { matches: Match<FeedJob>[]; count
   const picked = matches.slice(0, count)
   if (!picked.length) return <p className="fy-muted">No match to send yet. Your next email goes out when one appears.</p>
   const subject = picked.length === 1
-    ? `Your SearchTern match today: ${picked[0].job.company}`
+    ? `New SearchTern match: ${picked[0].job.company}`
     : `${picked.length} new SearchTern matches for you`
   return (
     <div className="fy-email">
@@ -46,7 +46,7 @@ function EmailPreview({ matches, count, to }: { matches: Match<FeedJob>[]; count
       </div>
       <div className="fy-email-body">
         <div className="fy-email-brand">Search<span>Tern</span></div>
-        <p>{picked.length === 1 ? "Here's today's best match for you:" : `Here are your top ${picked.length} matches today:`}</p>
+        <p>{picked.length === 1 ? "Here's the match we found for you this week:" : `Here are your top ${picked.length} matches from the last few days:`}</p>
         {picked.map(({ job, reasons }) => (
           <div className="fy-email-job" key={`${job.id}-${job.link}`}>
             <div className="fy-email-company">{job.company}</div>
@@ -56,7 +56,7 @@ function EmailPreview({ matches, count, to }: { matches: Match<FeedJob>[]; count
             <span className="fy-email-btn">View &amp; apply</span>
           </div>
         ))}
-        <p className="fy-email-foot">You're getting this because you turned on daily matches. Unsubscribe</p>
+        <p className="fy-email-foot">You're getting this because you turned on match emails (about every 3 days). Unsubscribe</p>
       </div>
     </div>
   )
@@ -70,6 +70,7 @@ interface Props {
   loading: boolean
 }
 
+/** The For You feed, in a drawer over the listings board. */
 export default function ForYouDrawer({ opened, onClose, matches, loading }: Props) {
   const { user } = useAuth()
   const { actorId, profile, saveProfile, openOnboarding } = useForYou()
@@ -122,7 +123,7 @@ export default function ForYouDrawer({ opened, onClose, matches, loading }: Prop
     >
       {!actorId ? (
         <div className="fy-none">
-          <p>Create a free account and we'll match internships and new-grad roles to your school, grad date and interests.</p>
+          <p>Create a free account and we'll match listings and new-grad roles to your school, grad date and interests.</p>
           <Button component={Link} to="/auth?tab=signup" size="xs">Create an account</Button>
         </div>
       ) : !profile ? (
@@ -139,7 +140,7 @@ export default function ForYouDrawer({ opened, onClose, matches, loading }: Prop
               size="compact-xs"
               leftSection={<PencilSimpleIcon size={14} />}
               onClick={openOnboarding}
-              aria-label="Edit your For You preferences"
+              aria-label="Edit your match preferences"
             >
               Edit
             </Button>
@@ -153,8 +154,8 @@ export default function ForYouDrawer({ opened, onClose, matches, loading }: Prop
                 checked={profile.digestOptIn}
                 disabled={digestBusy}
                 onChange={e => toggleDigest(e.currentTarget.checked)}
-                aria-label="Daily match email"
-                label={profile.digestOptIn ? 'Daily email on' : 'Daily email off'}
+                aria-label="Match emails"
+                label={profile.digestOptIn ? 'Match emails on' : 'Match emails off'}
               />
               {profile.digestOptIn && (
                 <span className="fy-daily-count">
@@ -168,13 +169,13 @@ export default function ForYouDrawer({ opened, onClose, matches, loading }: Prop
                     value={profile.dailyCount}
                     onChange={setDailyCount}
                     disabled={digestBusy}
-                    aria-label="Matches per daily email"
+                    aria-label="Matches per email"
                   />
-                  <span className="fy-muted">matches a day</span>
+                  <span className="fy-muted">per email</span>
                 </span>
               )}
               <button className="fy-link-btn" onClick={() => setPreviewOpen(o => !o)}>
-                {previewOpen ? 'Hide preview' : "Preview today's email"}
+                {previewOpen ? 'Hide preview' : 'Preview the next email'}
               </button>
             </div>
           </div>

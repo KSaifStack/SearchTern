@@ -57,8 +57,8 @@ function HomeRoute() {
     return (
         <>
             <RouteMeta meta={{
-                title: "SearchTern | Open-Source Internship & New-Grad Tracker",
-                description: "SearchTern pulls internships and new-grad roles directly from company ATS systems and adds H-1B sponsorship data where available. Free, open source, and built to track every application.",
+                title: "SearchTern | Open-Source Listings & New-Grad Tracker",
+                description: "SearchTern pulls listings and new-grad roles directly from company ATS systems and adds H-1B sponsorship data where available. Free, open source, and built to track every application.",
                 path: "/",
                 jsonLd: [SITE_ORG, {
                     "@context": "https://schema.org",
@@ -98,8 +98,8 @@ function App() {
                                     element={
                                         <>
                                             <RouteMeta meta={{
-                                                title: "SearchTern · Internships",
-                                                description: "Browse thousands of active software engineering internships and new-grad positions. Filter by company, role, location, FAANG status, and company size.",
+                                                title: "SearchTern · Listings",
+                                                description: "Browse thousands of active software engineering listings and new-grad positions. Filter by company, role, location, FAANG status, and company size.",
                                                 path: "/jobs",
                                             }} />
                                             <main className="full-width-layout"><Jobs /></main>
@@ -118,7 +118,7 @@ function App() {
                                         <>
                                             <RouteMeta meta={{
                                                 title: "SearchTern · Tracker",
-                                                description: "Track every internship and new-grad application you've saved — Saved, Applied, Interview, Offer, and Rejected in one dashboard.",
+                                                description: "Track every listing and new-grad application you've saved — Saved, Applied, Interview, Offer, and Rejected in one dashboard.",
                                                 path: "/tracker",
                                             }} />
                                             <main className="full-width-layout"><Tracker /></main>
@@ -134,7 +134,7 @@ function App() {
                                         <>
                                             <RouteMeta meta={{
                                                 title: "SearchTern · Log In",
-                                                description: "Log in or create a free SearchTern account to track internship applications across every stage.",
+                                                description: "Log in or create a free SearchTern account to track listing applications across every stage.",
                                                 path: "/auth",
                                             }} />
                                             <main className="auth-wrapper"><Auth /></main>

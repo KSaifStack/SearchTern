@@ -5,7 +5,7 @@ import type { ForYouProfile } from "../utils/forYou";
 const BASE_URL = import.meta.env.VITE_API_URL || "http://127.0.0.1:8000";
 
 /**
- * Register (or update) the daily match email for a signed-in user. In
+ * Register (or update) the 3-day match email for a signed-in user. In
  * production the backend sends to the account's verified email, not the
  * contact email typed into the profile.
  */

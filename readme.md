@@ -1,6 +1,6 @@
 # SearchTern
 
-**Find and track internships without the chaos.** → [searchtern.net](https://searchtern.net)
+**Find and track listings without the chaos.** → [searchtern.net](https://searchtern.net)
 
 ![Python](https://img.shields.io/badge/Python-3.8+-3776AB?style=flat&logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-009688?style=flat&logo=fastapi&logoColor=white)
@@ -14,17 +14,17 @@
 
 ## What it does
 
-Most CS students end up sending 500+ applications across a dozen job boards with no real system for tracking any of it. SearchTern pulls the latest internships automatically every hour and gives you a single place to browse, search, and manage your pipeline.
+Most CS students end up sending 500+ applications across a dozen job boards with no real system for tracking any of it. SearchTern pulls the latest listings automatically every hour and gives you a single place to browse, search, and manage your pipeline.
 
 ---
 
 ## How it works
 
-1. **Scraper** — APScheduler pulls from the [Simplify](https://github.com/SimplifyJobs/Summer2027-Internships) repo and additional sources hourly, using bulk upserts to keep the database fresh without downtime
-2. **Backend** — FastAPI serves the data with rate limiting and input validation, hosted on Render
+1. **Ingestion** — APScheduler pulls the [Simplify](https://github.com/SimplifyJobs/Summer2027-Internships) repo and additional sources hourly, then stages the SearchTern listings release feed, validates it, and publishes atomically. See [docs/ingestion.md](docs/ingestion.md)
+2. **Backend** — FastAPI serves the data with rate limiting and input validation, hosted on Railway
 3. **Frontend** — React/TypeScript dashboard with live search, sorting, layered filters, and a drag-and-drop Kanban tracker
-4. **AI Agents** — Claude Code, opencode, or Hermes authenticate with a per-user key generated under Settings → AI Agents. Agents can search internships, read your synced resume and tracker, and propose tracker changes you approve in the overlay
-5. **Infrastructure** — Backend hosted on Render, frontend on Vercel, database on Supabase PostgreSQL, with Supabase Auth + Storage for user accounts and resume cloud sync
+4. **AI Agents** — Claude Code, opencode, or Hermes authenticate with a per-user key generated under Settings → AI Agents. Agents can search listings, read your synced resume and tracker, and propose tracker changes you approve in the overlay
+5. **Infrastructure** — Backend hosted on Railway, frontend on Vercel, database on Supabase PostgreSQL, with Supabase Auth + Storage for user accounts and resume cloud sync
 
 ---
 
@@ -33,7 +33,7 @@ Most CS students end up sending 500+ applications across a dozen job boards with
 <table>
 <tr>
 <td><strong>Job Board</strong></td>
-<td>Thousands of internships, refreshed hourly</td>
+<td>Thousands of listings, refreshed hourly</td>
 </tr>
 <tr>
 <td><strong>Search & Filter</strong></td>

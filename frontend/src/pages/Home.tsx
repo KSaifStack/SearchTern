@@ -2,9 +2,10 @@ import { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { Text, Divider, RingProgress } from '@mantine/core';
 import { getRecent } from '../services/internshipmanager';
-import { useTracker } from '../components/TrackerContext';
+import { useTracker } from '../components/useTracker';
 import type { ActivityEvent } from '../components/TrackerContext';
 import { trimLocations } from '../utils/locationFilter';
+import { KOFI_URL } from '../utils/support';
 import '../styles/Home.css';
 
 interface Job {
@@ -206,6 +207,11 @@ function Home() {
                     <a href="https://github.com/KSaifStack/SearchTern" target="_blank" rel="noopener noreferrer" className="home-footer-link">
                         GitHub
                     </a>
+                    {KOFI_URL && (
+                        <a href={KOFI_URL} target="_blank" rel="noopener noreferrer" className="home-footer-link">
+                            Support on Ko-fi
+                        </a>
+                    )}
                     <Link to="/privacy" className="home-footer-link">
                         Privacy Policy
                     </Link>

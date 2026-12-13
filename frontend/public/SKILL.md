@@ -1,14 +1,18 @@
 ---
 name: searchtern
-description: Use when the user works with SearchTern — searching or tracking internships/jobs, checking their application tracker or synced resume, applying to a job, or asking an agent to act on their SearchTern account. Triggers on "searchtern", "internships", "apply to this job", "my tracker", "agent key".
+description: Use when the user works with SearchTern — browsing listings and new-grad roles, checking their application tracker or synced resume, or asking an agent to save a listing to their account. Triggers on "searchtern", "internships", "my tracker", "save this job", "agent key".
 ---
 
 # SearchTern agent skill
 
-Connect your agent to the user's SearchTern account and act on it **only through human-approved proposals**. Two capabilities:
+SearchTern lets an agent **read** the board and the user's account, and **propose** a change the user approves. Nothing is written silently, and the agent never fills out or submits a job application.
 
-1. **SearchTern API** (works from anywhere) — read-only queries plus `propose`, which never mutates directly.
-2. **Apply companion** (local repo) — a Playwright engine that opens the real application form, fills it from the user's local `profile.yaml`, dry-runs by default, and submits only on `--submit`.
+What this skill can do:
+
+1. **Read** — search live listings, read the user's tracker, read their synced resume.
+2. **Propose** — ask to save a listing to the tracker (`add_to_tracker`) or move a tracked job to a new status (`update_status`). The user approves or rejects each proposal.
+
+What it cannot do: submit applications, drive a browser, or change anything without approval. There is no companion repo, no form-filling engine, and no direct write endpoint.
 
 ## Install this skill
 
@@ -36,13 +40,13 @@ The user generates a per-user agent key in SearchTern → **Settings → AI Agen
 GET /agent/health
 ```
 
-### Search internships
+### Search listings
 
 ```
 GET /agent/search?q=<query>&location=<location>&limit=<n>
 ```
 
-Returns a list of live internships from the board.
+Returns live listings and new-grad roles from the board. Read-only, and the only source of listings the agent should surface — do not scrape job boards yourself.
 
 ### Read the tracker
 
@@ -61,85 +65,45 @@ GET /agent/resume?name=<n>   # raw file bytes of one resume
 
 The response to the bare `GET /agent/resume` includes `"active": "<name>"` — that is the resume the user selected for agents to use. Fetch it with `?name=<active>` whenever you need the resume.
 
-### Propose an action (human-approved, never direct)
+### Propose a change (human-approved, never direct)
 
 ```
 POST /agent/propose
 Content-Type: application/json
 Authorization: Bearer st_...
 {
-  "tool": "add_to_tracker" | "update_status" | "apply",
+  "tool": "add_to_tracker" | "update_status",
   "payload": { ... },
   "note": "optional human-readable note"
 }
 ```
 
-`propose` **never mutates the tracker directly**. It creates a proposal that the user approves in the Agent hub (trailer) or tracker overlay. Server-side per-user policies (`allow` / `ask` / `block`) are evaluated automatically at propose time:
+`propose` **never mutates the tracker directly**. It creates a proposal the user approves in the Agent hub or the tracker overlay. Per-user policies (`allow` / `ask` / `block`) are evaluated at propose time:
 
-- `allow` → proposal is auto-approved and the tracker is updated immediately.
+- `allow` → proposal is auto-approved and the tracker updates immediately.
 - `ask` → proposal stays `pending` for the user.
 - `block` → request is rejected (`403`).
 
-Payload examples:
+Save a listing the user is interested in — this is the same place a "Save" click from the For You list puts it (the Tracker's `Saved` column):
 
 ```json
-{ "tool": "add_to_tracker", "payload": { "company": "Acme", "role": "SWE Intern", "location": "Remote", "link": "https://..." } }
+{
+  "tool": "add_to_tracker",
+  "payload": { "company": "Acme", "role": "SWE Intern", "location": "Remote", "link": "https://..." }
+}
 ```
+
+Move a job the user has already tracked:
 
 ```json
 { "tool": "update_status", "payload": { "company": "Acme", "role": "SWE Intern", "status": "Applied" } }
 ```
 
-For an **apply** proposal, carry the real outcome in `payload.result` so the hub can show a badge and a "needs your input" queue:
+Use the exact `company`, `role`, and `location` from `/agent/tracker` when proposing `update_status`; the server matches on those three fields.
 
-```json
-{
-  "tool": "apply",
-  "payload": {
-    "company": "Acme",
-    "role": "SWE Intern",
-    "location": "Remote",
-    "link": "https://...",
-    "result": {
-      "outcome": "submitted | needs_input | blocked | already_applied | pending | error",
-      "summary": "human-readable result line",
-      "fields_needed": ["grad year", "reference"],
-      "portal": "greenhouse | lever | workday | custom | ...",
-      "submission_id": "optional portal confirmation id",
-      "require_resume": false,
-      "require_cover_letter": false
-    }
-  }
-}
-```
+## 3. Safety rules (do not skip)
 
-Everything except `tool`, `company`, and `role` is optional; omit `result` → `outcome` defaults to `pending`.
-
-## 3. Applying to jobs (apply companion)
-
-For actually filling and submitting application forms, use the local companion repo:
-
-- Repo: `github.com/KSaifStack/search-agent` (clone it onto the user's machine; setup in its README).
-- Reads the user's saved jobs + resume from SearchTern, then drives a real browser.
-- Attaches to the user's own logged-in Chrome via CDP (`--remote-debugging-port=9222`) so SSO/2FA/uploads work; otherwise launches a fresh headed browser.
-- **Dry-run by default.** `--submit` is an explicit per-job opt-in.
-
-Core commands:
-
-```
-python -m applier tracker-detect                 # which tracker jobs are automatable
-python -m applier apply "<job-url>" --company X  # fill + screenshot, do NOT submit
-python -m applier apply "<job-url>" --submit --report   # submit then report to SearchTern
-python -m applier run-all                         # batch sweep; gated, nothing auto-submits
-python -m applier snapshot "<job-url>"            # dump form controls (adapter dev)
-```
-
-After a confirmed submission, `--report` (or `cli/report.py`) posts an `apply` proposal with `outcome: "submitted"` — the user approves it in the Agent hub and it lands in the tracker. When the form can't be fully resolved, report `outcome: "needs_input"` with `fields_needed` named.
-
-## Safety rules (do not skip)
-
-- The only server-side mutation path is `propose`; there is no direct update endpoint.
-- Application filling is local and dry-run by default; submitting requires the user's explicit per-job `--submit`.
-- Stop, don't fight, CAPTCHAs or bot walls; if a page blocks automation, report `outcome: "blocked"` instead of forcing through.
-- Pace submissions (match the companion's pacing defaults) and never spam.
+- The only mutation path is `propose`; there is no direct update endpoint. Never claim an action is done before the user approves it.
+- Saving is not applying. Never tell the user a job was applied to, and never imply SearchTern submits applications.
+- Surface listings exactly as `/agent/search` returns them. No scraping, no invented postings, no guessed deadlines or eligibility.
 - The agent key is private and per-user; never log it, commit it, or share it.

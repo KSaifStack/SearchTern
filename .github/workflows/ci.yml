@@ -1,0 +1,110 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main, dev]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  frontend:
+    name: Frontend (typecheck, build, lint changed)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - run: npm ci
+
+      - name: Typecheck
+        run: npx tsc -b
+
+      - name: Build
+        run: npm run build
+
+      # The repo carries older lint debt, so a repo-wide `npm run lint` fails for
+      # reasons unrelated to the PR. Gate only the files this PR touches — new
+      # code stays clean without a cleanup pass in every branch.
+      - name: Lint changed files
+        if: github.event_name == 'pull_request'
+        run: |
+          # checkout already fetched full history (fetch-depth: 0), so the
+          # merge base for the triple-dot diff exists. Re-fetching the base
+          # shallow used to destroy it and fail with "no merge base found".
+          base="origin/${{ github.base_ref }}"
+          files=$(git -C "$GITHUB_WORKSPACE" diff --name-only --diff-filter=ACMR "$base...HEAD" -- 'frontend/**/*.ts' 'frontend/**/*.tsx' | sed 's|^frontend/||' | tr '\n' ' ')
+          if [ -z "$files" ]; then
+            echo "No TypeScript changes to lint."
+            exit 0
+          fi
+          echo "Linting: $files"
+          npx eslint $files
+
+  backend:
+    name: Backend (unit tests)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: backend
+    # Ingestion, publication, and health tests run against this throwaway
+    # database. Nothing here touches the real project.
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: searchtern_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - run: pip install -r requirements.txt
+
+      # Discovery picks up every test_*.py, including the agent-contract,
+      # digest, ingestion, and health tests, rather than a hardcoded list that
+      # silently stops covering new files. Tests needing Postgres use the
+      # service above through SEARCHTERN_TEST_DATABASE_URL and skip themselves
+      # when it is absent, so a bare local run still works.
+      - name: Unit tests
+        env:
+          API_KEY: test-only
+          SEARCHTERN_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/searchtern_test
+        run: |
+          set -o pipefail
+          python -m unittest discover -s . -p "test_*.py" 2>&1 | tee /tmp/backend-tests.log
+          # The database service is present, so a skipped DB test means the
+          # env var or the service broke, not that skipping is expected.
+          if grep -q "skipped=" /tmp/backend-tests.log; then
+            echo "::error::database tests skipped although a test database is configured"
+            exit 1
+          fi

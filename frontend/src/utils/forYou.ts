@@ -3,7 +3,7 @@ import { supabase } from '../lib/supabase'
 
 /**
  * "For You" profile: the onboarding answers that drive the curated feed and the
- * optional daily match email.
+ * optional 3-day match email.
  *
  * Like jobFilterPrefs, guests keep it in localStorage and signed-in users also
  * get a copy in Supabase user_metadata. Only the matching fields (never phone,
@@ -31,7 +31,7 @@ export interface ForYouProfile {
   links: string[]
   workAuth: WorkAuth
   digestOptIn: boolean
-  /** How many matches the daily email lists, 1–5. */
+  /** How many matches each email lists, 1–5. */
   dailyCount: number
   completedAt: string
 }
@@ -91,7 +91,7 @@ export const WORK_AUTH_OPTIONS: { value: WorkAuth; label: string; needsSponsor: 
 export const DAILY_COUNT_MIN = 1
 export const DAILY_COUNT_MAX = 5
 
-/** The daily email lists 1–5 matches; anything else falls back to 5. */
+/** Each email lists 1–5 matches; anything else falls back to 5. */
 export function clampDailyCount(v: unknown): number {
   const n = Math.round(Number(v))
   if (!Number.isFinite(n)) return DAILY_COUNT_MAX
@@ -140,6 +140,7 @@ export const METRO_OPTIONS = Object.keys(METROS)
 // ── Storage ──────────────────────────────────────────────────────────────────
 
 const LS_KEY = 'searchtern-foryou-profile'
+const LS_OWNER = 'searchtern-foryou-profile-owner'
 const LS_DISMISSED = 'searchtern-foryou-dismissed'
 const META_KEY = 'forYou'
 
@@ -183,11 +184,37 @@ export function loadLocalProfile(): ForYouProfile | null {
   }
 }
 
-export function saveLocalProfile(p: ForYouProfile): void {
+export function saveLocalProfile(p: ForYouProfile, owner?: string | null): void {
   try {
     localStorage.setItem(LS_KEY, JSON.stringify(p))
+    // Remember whose profile this is. The device copy is only a stand-in for a
+    // guest or for the account that wrote it — never for a different account.
+    localStorage.setItem(LS_OWNER, owner || 'guest')
   } catch {
     // Profile just won't survive the session.
+  }
+}
+
+/** user id that saved the device copy, 'guest', or null for legacy entries. */
+export function localProfileOwner(): string | null {
+  try {
+    return localStorage.getItem(LS_OWNER)
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Mark the device copy as belonging to the account now using it. Entries written
+ * before the owner marker existed (or by a guest) have no account of their own;
+ * the first account that can see one claims it, so a later account on the same
+ * browser is asked to set up its own feed instead of inheriting it.
+ */
+export function claimLocalProfile(owner: string): void {
+  try {
+    if (!localStorage.getItem(LS_OWNER)) localStorage.setItem(LS_OWNER, owner)
+  } catch {
+    // Nothing to claim if storage is unavailable.
   }
 }
 
@@ -315,7 +342,7 @@ export function rankJobs<J extends MatchableJob>(jobs: J[], p: ForYouProfile, li
   return out.slice(0, limit)
 }
 
-/** The subset of the profile the backend needs to pick a daily email match. */
+/** The subset of the profile the backend needs to pick an email match. */
 export function digestPayload(p: ForYouProfile) {
   return {
     roles: p.roles,

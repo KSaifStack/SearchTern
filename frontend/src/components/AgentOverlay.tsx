@@ -9,7 +9,7 @@ import {
     ArrowClockwise,
 } from "@phosphor-icons/react";
 import { useAuth } from "./AuthContext";
-import { useTracker } from "./TrackerContext";
+import { useTracker } from "./useTracker";
 import { makeJobFingerprint } from "../utils/jobFingerprint";
 import {
     fetchPendingAgentProposals,
@@ -17,6 +17,10 @@ import {
     type AgentProposal,
 } from "../api/agent";
 import "../styles/AgentOverlay.css";
+
+// Legacy `apply` proposals are shown but can only be dismissed: the backend
+// refuses to approve or reject them.
+const SUPPORTED = new Set<string>(["add_to_tracker", "update_status"]);
 
 const TOOL_META: Record<string, { title: string; icon: React.ReactNode }> = {
     add_to_tracker: { title: "Save to tracker", icon: <BookmarkSimple size={16} weight="bold" /> },
@@ -38,7 +42,7 @@ function describe(p: AgentProposal): string {
 
 export function AgentOverlay() {
     const { user } = useAuth();
-    const { addJob, updateJobStatus, isJobTracked } = useTracker();
+    const { addJob, updateJobStatus } = useTracker();
     const userId = user?.id ?? "";
 
     const [open, setOpen] = useState(false);
@@ -56,7 +60,9 @@ export function AgentOverlay() {
     }, [userId]);
 
     useEffect(() => {
-        refresh();
+        // Deferred a tick: calling the fetch synchronously in the effect body
+        // cascades a render, and the result arrives asynchronously anyway.
+        const first = window.setTimeout(() => { if (!document.hidden) void refresh(); }, 0);
         // ponytail: was 8s unconditionally. Now slow + hidden-gated, with an
         // immediate refresh when the tab regains focus so the badge isn't stale.
         timerRef.current = window.setInterval(() => {
@@ -66,6 +72,7 @@ export function AgentOverlay() {
         window.addEventListener("focus", onWake);
         document.addEventListener("visibilitychange", onWake);
         return () => {
+            window.clearTimeout(first);
             if (timerRef.current) window.clearInterval(timerRef.current);
             window.removeEventListener("focus", onWake);
             document.removeEventListener("visibilitychange", onWake);
@@ -73,7 +80,7 @@ export function AgentOverlay() {
     }, [refresh]);
 
     const settle = useCallback(
-        async (p: AgentProposal, decision: "approved" | "rejected") => {
+        async (p: AgentProposal, decision: "approved" | "rejected" | "cancelled") => {
             if (busyIds.has(p.id)) return;
             setBusyIds((prev) => new Set(prev).add(p.id));
 
@@ -82,12 +89,6 @@ export function AgentOverlay() {
                 const loc = location ?? "";
                 if (p.tool === "add_to_tracker") {
                     addJob({ company, role, location: loc, link }, "Saved");
-                } else if (p.tool === "apply") {
-                    if (isJobTracked(company, role, loc)) {
-                        updateJobStatus(makeJobFingerprint(company, role, loc), "Applied");
-                    } else {
-                        addJob({ company, role, location: loc, link }, "Applied");
-                    }
                 } else if (p.tool === "update_status") {
                     updateJobStatus(makeJobFingerprint(company, role, loc), status as NonNullable<typeof status>);
                 }
@@ -95,7 +96,9 @@ export function AgentOverlay() {
 
             await decideAgentProposal(p.id, decision, userId);
             notifications.show({
-                title: decision === "approved" ? "Agent proposal approved" : "Agent proposal rejected",
+                title: decision === "approved"
+                    ? "Agent proposal approved"
+                    : decision === "rejected" ? "Agent proposal rejected" : "Proposal dismissed",
                 message: describe(p),
                 color: decision === "approved" ? "teal" : "red",
                 icon: decision === "approved" ? <Check size={18} /> : <X size={18} />,
@@ -108,7 +111,7 @@ export function AgentOverlay() {
             });
             await refresh();
         },
-        [busyIds, userId, addJob, updateJobStatus, isJobTracked, refresh]
+        [busyIds, userId, addJob, updateJobStatus, refresh]
     );
 
     const pending = proposals.length;
@@ -152,22 +155,35 @@ export function AgentOverlay() {
                                             {p.note && <span className="agent-item-note">"{p.note}"</span>}
                                         </div>
                                         <div className="agent-item-actions">
-                                            <button
-                                                className="agent-approve"
-                                                disabled={busy}
-                                                onClick={() => settle(p, "approved")}
-                                                title="Approve — the action is applied to your tracker"
-                                            >
-                                                <Check size={18} weight="bold" />
-                                            </button>
-                                            <button
-                                                className="agent-reject"
-                                                disabled={busy}
-                                                onClick={() => settle(p, "rejected")}
-                                                title="Reject — nothing happens"
-                                            >
-                                                <X size={18} weight="bold" />
-                                            </button>
+                                            {SUPPORTED.has(p.tool) ? (
+                                                <>
+                                                    <button
+                                                        className="agent-approve"
+                                                        disabled={busy}
+                                                        onClick={() => settle(p, "approved")}
+                                                        title="Approve — the action is applied to your tracker"
+                                                    >
+                                                        <Check size={18} weight="bold" />
+                                                    </button>
+                                                    <button
+                                                        className="agent-reject"
+                                                        disabled={busy}
+                                                        onClick={() => settle(p, "rejected")}
+                                                        title="Reject — nothing happens"
+                                                    >
+                                                        <X size={18} weight="bold" />
+                                                    </button>
+                                                </>
+                                            ) : (
+                                                <button
+                                                    className="agent-dismiss"
+                                                    disabled={busy}
+                                                    onClick={() => settle(p, "cancelled")}
+                                                    title="Old application proposal — dismiss it, nothing is approved"
+                                                >
+                                                    Dismiss
+                                                </button>
+                                            )}
                                         </div>
                                     </div>
                                 );

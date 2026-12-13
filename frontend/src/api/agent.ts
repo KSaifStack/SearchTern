@@ -135,27 +135,6 @@ export async function decideAgentProposal(
     }
 }
 
-export async function answerAgentProposal(
-    proposalId: number,
-    answers: Record<string, string>,
-    userId: string
-): Promise<boolean> {
-    try {
-        const res = await fetch(`${BASE_URL}/agent/proposals/${proposalId}/answer`, {
-            method: "POST",
-            headers: {
-                "Content-Type": "application/json",
-                ...(await sessionHeaders()),
-                ...(api_key ? { "X-API-Key": api_key } : {}),
-            },
-            body: JSON.stringify({ answers, user_id: userId }),
-        });
-        return res.ok;
-    } catch {
-        return false;
-    }
-}
-
 // ── Per-user agent keys & settings (Settings page) ───────────────────────────
 
 export interface AgentKey {

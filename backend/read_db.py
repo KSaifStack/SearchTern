@@ -4,6 +4,7 @@ import psycopg2.extras
 import psycopg2.pool as pgpool
 import json
 import hashlib
+import re
 import secrets
 import os
 from threading import Lock
@@ -122,6 +123,15 @@ def invalidate_cache():
         _cache_time = 0
 
 
+def cache_stamp() -> float:
+    """Marker for the current listing cache, 0 when it was invalidated.
+
+    Serialized response snapshots (dataset_payload) rebuild when this changes,
+    so one scrape produces one serialization instead of one per request.
+    """
+    return _cache_time
+
+
 # Get all internships ordered by date (cached in memory)
 def recent_internships():
     global _cache, _cache_time
@@ -198,6 +208,137 @@ def last_scrape_at():
         conn.close()
 
 
+# The API being up says nothing about the pipeline. A process can serve fine
+# for weeks while the feed is dead, which is exactly what /health used to hide
+# with a hardcoded "Active". This threshold is how old data may get before the
+# pipeline is reported stale.
+MAX_DATA_AGE_HOURS = float(os.environ.get("SCRAPER_MAX_AGE_HOURS", "6"))
+STAGING_STALE_HOURS = 3
+
+
+def _safe_error(text):
+    """Errors reach a public endpoint, so no DSNs or newlines."""
+    if not text:
+        return None
+    cleaned = " ".join(str(text).split())
+    cleaned = re.sub(r"postgres(?:ql)?://\S+", "<redacted-dsn>", cleaned)
+    return cleaned[:300]
+
+
+def health_unavailable() -> dict:
+    """Shape-compatible answer when the database itself cannot be read.
+
+    /health must stay answerable while the database is down, and it must not
+    echo the driver's exception: that can include the DSN.
+    """
+    return {
+        "status": "failed",
+        "last_attempt": None,
+        "last_success": None,
+        "last_publication": None,
+        "last_manifest_id": None,
+        "last_run_status": None,
+        "last_row_count": None,
+        "last_error": "database unavailable",
+        "data_age_hours": None,
+        "max_age_hours": MAX_DATA_AGE_HOURS,
+    }
+
+
+def pipeline_health(max_age_hours: float | None = None) -> dict:
+    """Freshness of the listings pipeline, not just liveness of the API.
+
+    Returns a flat, public-safe snapshot. ``status`` is one of healthy, running,
+    degraded, stale, failed, or never, so a working API cannot imply a working
+    pipeline.
+    """
+    max_age_hours = MAX_DATA_AGE_HOURS if max_age_hours is None else max_age_hours
+    now_utc = datetime.now(timezone.utc)
+    snapshot = {
+        "status": "never",
+        "last_attempt": None,
+        "last_success": None,
+        "last_publication": None,
+        "last_manifest_id": None,
+        "last_run_status": None,
+        "last_row_count": None,
+        "last_error": None,
+        "data_age_hours": None,
+        "max_age_hours": max_age_hours,
+    }
+
+    conn = get_conn()
+    try:
+        with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+            run = None
+            try:
+                cur.execute(
+                    "SELECT id, manifest_id, status, started_at, finished_at, published_at, "
+                    "rows_unique, error FROM listing_feed_runs ORDER BY id DESC LIMIT 1"
+                )
+                run = cur.fetchone()
+                cur.execute("SELECT max(published_at) FROM listing_feed_runs WHERE status = 'published'")
+                last_publish = cur.fetchone()["max"]
+            except psycopg2.errors.UndefinedTable:
+                # A database published by the legacy scraper has no run table;
+                # fall back to its scrape marker rather than claiming "never".
+                conn.rollback()
+                last_publish = last_scrape_at()
+    finally:
+        # End the read transaction before the connection goes back to the pool;
+        # an idle-in-transaction connection keeps ACCESS SHARE locks that block
+        # maintenance (and test fixtures) indefinitely.
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        conn.close()
+
+    if last_publish is not None and last_publish.tzinfo is None:
+        last_publish = last_publish.replace(tzinfo=timezone.utc)
+    age = (now_utc - last_publish).total_seconds() / 3600 if last_publish else None
+
+    if run is not None:
+        started = run["started_at"]
+        if started is not None and started.tzinfo is None:
+            started = started.replace(tzinfo=timezone.utc)
+        snapshot.update({
+            "last_attempt": run["started_at"],
+            "last_run_status": run["status"],
+            "last_manifest_id": (run["manifest_id"] or "")[:12] or None,
+            "last_row_count": run["rows_unique"],
+            "last_error": _safe_error(run["error"]),
+        })
+        if run["published_at"] is not None:
+            snapshot["last_publication"] = run["published_at"]
+        running = (
+            run["status"] == "staging"
+            and started is not None
+            and (now_utc - started).total_seconds() < STAGING_STALE_HOURS * 3600
+        )
+        if running:
+            snapshot["status"] = "running"
+
+    snapshot["last_success"] = last_publish
+    snapshot["data_age_hours"] = round(age, 1) if age is not None else None
+    if snapshot["status"] == "running":
+        return snapshot
+
+    recent = age is not None and age <= max_age_hours
+    broken = run is not None and run["status"] in ("failed", "abandoned")
+    if broken and not recent:
+        snapshot["status"] = "failed"
+    elif broken and recent:
+        snapshot["status"] = "degraded"
+    elif recent:
+        snapshot["status"] = "healthy"
+    elif last_publish is not None:
+        snapshot["status"] = "stale"
+    else:
+        snapshot["status"] = "never"
+    return snapshot
+
+
 # Search by location
 def search_location(x):
     conn = get_conn()
@@ -242,7 +383,12 @@ def search_company(x):
 # reviews in the SearchTern UI and approves/rejects before anything executes.
 
 AGENT_STATUSES = ("pending", "approved", "rejected", "cancelled")
-AGENT_TOOLS = ("add_to_tracker", "update_status", "apply")
+# The only actions an agent may propose. `apply` used to be here; it was removed
+# because submitting an application is the user's job, not the agent's. Rows of
+# that kind can still exist from before the change, so they are named separately
+# and are refused by every write path instead of being deleted.
+AGENT_TOOLS = ("add_to_tracker", "update_status")
+AGENT_LEGACY_TOOLS = ("apply",)
 
 # An agent key is considered "connected" if it was seen within this window.
 # Beyond that it's "disconnected"; if never seen it's "not connected".
@@ -409,24 +555,6 @@ def get_agent_proposal(proposal_id):
         row = cur.fetchone()
     conn.close()
     return dict(row) if row else None
-
-
-def answer_agent_proposal(proposal_id, answers, user_id):
-    """Record a human's answers on a pending needs_input proposal. The proposal
-    STAYS pending — the agent reads the answers and retries; the human still
-    decides the eventual outcome."""
-    ensure_agent_tables()
-    conn = get_conn()
-    with conn.cursor() as cur:
-        cur.execute(
-            "UPDATE agent_proposals SET answers = %s::jsonb, answered_at = now() "
-            "WHERE id = %s AND user_id = %s AND status = 'pending' RETURNING id",
-            (json.dumps(answers or {}), proposal_id, user_id),
-        )
-        updated = cur.fetchone()
-    conn.commit()
-    conn.close()
-    return updated is not None
 
 
 def decide_agent_proposal(proposal_id, status):

@@ -10,10 +10,9 @@ from apscheduler.triggers.cron import CronTrigger
 from dotenv import load_dotenv
 import threading
 import time
+import subprocess
 import sys
 import logging
-import hashlib
-import json
 import re
 import base64
 import requests
@@ -24,6 +23,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 import scraper
 import read_db
 import foryou
+import dataset_payload
 import os
 
 # Checks for api key
@@ -159,16 +159,20 @@ def get_agent_identity(authorization: str = Header(None)):
 logger = logging.getLogger(__name__)
 
 def run_scrape():
-    return scraper.update_database()
+    return subprocess.run(
+        [sys.executable, str(Path(__file__).with_name("scraper.py"))],
+        check=False,
+        timeout=1800,
+    )
 
 def scheduled_scrape():
     try:
         result = run_scrape()
-        if result is None:
-            logger.info("Scheduler: scrape already running")
-        else:
-            read_db.invalidate_cache()
-            logger.info(f"Scheduler: {result}")
+        if result.returncode != 0:
+            logger.error(f"Scheduler: scrape failed with exit code {result.returncode}")
+            return
+        read_db.invalidate_cache()
+        logger.info("Scheduler: scrape complete")
     except Exception as e:
         logger.error(f"Scheduler: scrape failed — {e}")
 
@@ -204,19 +208,34 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    # The frontend runs on a different origin (Vercel → api.searchtern.net), and
+    # ETag is not a CORS-safelisted response header. Without this, fetch() sees
+    # no ETag and the conditional /dataset and /recent requests can never 304.
+    expose_headers=["ETag", "X-Dataset-Version", "X-Dataset-Count"],
 )
 app.add_middleware(GZipMiddleware, minimum_size=1000)
 
-#Checks health 
+#Checks health. "status" is the pipeline's freshness (healthy/running/
+#degraded/stale/failed/never), never a hardcoded "Active": the API can answer
+#requests for weeks after the last successful scrape, which is how the dead
+#feed went unnoticed.
 @app.get("/health")
 @app.head("/health")
 def health():
     next_run = scheduler.get_jobs()[0].next_run_time if scheduler.get_jobs() else None
-    last = read_db.last_scrape_at()
+    try:
+        pipeline = read_db.pipeline_health()
+    except Exception:
+        # A health check that 500s is unusable during the incident it exists
+        # for. Report the pipeline as failed without echoing the driver error.
+        logger.warning("health: pipeline status unavailable", exc_info=True)
+        pipeline = read_db.health_unavailable()
     return {
-        "status": "Active",
+        **pipeline,
+        "service": "ok",
         "next_scrape": str(next_run) if next_run else "unknown",
-        "last_scrape": str(last) if last else "never",
+        # Kept for older clients; same value as last_success.
+        "last_scrape": str(pipeline["last_success"]) if pipeline["last_success"] else "never",
     }
 
 #Lists the data sources the Listing feed pulls from (fetched from the
@@ -271,25 +290,55 @@ def sources(request: Request):
 @limiter.limit("5/minute")
 def update_base(request: Request, verified=Depends(verify_key)):
     result = run_scrape()
-    if result is None:
-        raise HTTPException(status_code=409, detail="Scrape already running.")
+    if result.returncode != 0:
+        raise HTTPException(status_code=500, detail="Scrape failed.")
     read_db.invalidate_cache()
     return {"result": read_db.recent_internships()}
 
 #Search recent internships
+# The body and ETag are precomputed per cache generation (dataset_payload):
+# serializing 79k rows per request made even a 304 cost ~250 ms of CPU.
 @app.get("/recent")
 @limiter.limit("30/minute")
 def pull_recent(request: Request, response: Response):
-    data = read_db.recent_internships()
-    body = json.dumps({"result": data}, default=str).encode()
-    etag = '"' + hashlib.md5(body).hexdigest() + '"'
+    art = dataset_payload.legacy_artifact()
     headers = {
-        "ETag": etag,
+        "ETag": art["etag"],
         "Cache-Control": "public, max-age=300, must-revalidate",
     }
-    if request.headers.get("If-None-Match") == etag:
+    if request.headers.get("If-None-Match") == art["etag"]:
         return Response(status_code=304, headers=headers)
-    return Response(content=body, media_type="application/json", headers=headers)
+    return Response(content=art["raw"], media_type="application/json", headers=headers)
+
+
+# Compact listing snapshot for the browser's local dataset.
+# Same rows as /recent as arrays, without the fields the listings UI never reads,
+# gzipped once per scrape instead of per request. The frontend keeps it in
+# IndexedDB and revalidates with If-None-Match, so a repeat visit is one 304 and
+# no download. /recent stays in place for existing clients.
+@app.get("/dataset")
+@limiter.limit("60/minute")
+def dataset(request: Request, response: Response, v: str = ""):
+    art = dataset_payload.compact_artifact()
+    headers = {
+        "ETag": art["etag"],
+        # Versioned by ETag only: there is one artifact per scrape, so a client
+        # can never mix two datasets. Short max-age keeps browsers revalidating
+        # often enough to pick up the hourly feed without polling.
+        "Cache-Control": "public, max-age=300, s-maxage=3600, must-revalidate",
+        "X-Dataset-Version": art["version"],
+        "X-Dataset-Count": str(art["count"]),
+        "Vary": "Accept-Encoding",
+    }
+    # Two validators: the standard If-None-Match, and ?v=<version> because the
+    # browser cannot send If-None-Match without a CORS preflight (it is not a
+    # safelisted header), which made every revalidation two round trips.
+    if request.headers.get("If-None-Match") == art["etag"] or (v and v == art["version"]):
+        return Response(status_code=304, headers=headers)
+    if "gzip" in (request.headers.get("accept-encoding") or "").lower():
+        headers["Content-Encoding"] = "gzip"
+        return Response(content=art["gzip"], media_type="application/json", headers=headers)
+    return Response(content=art["raw"], media_type="application/json", headers=headers)
 
 # Sitemap, rebuilt per request from the in-memory listing cache. It used to be a
 # build artifact, which froze it at deploy time: after one day's scraping a third
@@ -372,13 +421,19 @@ def company_base(request: Request, name: str):
 
 def resolve_actor(request: Request, user_id_query: str = ""):
     """user_id for /agent/* reads: prefer the agent's key identity, fall back
-    to the app key (X-API-Key) with an explicit user_id (the review overlay)."""
+    to the app key (X-API-Key) with an explicit user_id (the review overlay).
+
+    The app key is shipped in the public frontend bundle, so on its own it
+    authenticates the *app*, not a user: without the session check anyone could
+    read another account's proposals, settings, policies or health by passing
+    their user_id. Agent keys stay session-less (they are a per-user secret)."""
     auth_row = read_db.get_active_agent_key(request.headers.get("Authorization"))
     if auth_row:
         read_db.touch_agent_key(auth_row["id"])
         read_db.touch_agent_health(auth_row["user_id"])
         return auth_row["user_id"]
     if request.headers.get("X-API-Key") == API_KEY and user_id_query.strip():
+        enforce_signin(request, user_id_query.strip())
         return user_id_query.strip()
     raise HTTPException(status_code=401, detail="Unauthorized")
 
@@ -625,6 +680,12 @@ def agent_propose(
         raise HTTPException(status_code=403, detail="Agent actions are disabled for this account. Enable them in SearchTern → Settings → AI Agents.")
     tool = str(payload.get("tool") or "").strip()
     body = payload.get("payload")
+    if tool in read_db.AGENT_LEGACY_TOOLS:
+        raise HTTPException(
+            status_code=410,
+            detail="apply is not an agent action. Agents may only propose add_to_tracker and update_status; "
+                   "the user applies from the listing.",
+        )
     if tool not in read_db.AGENT_TOOLS:
         raise HTTPException(status_code=400, detail=f"tool must be one of {read_db.AGENT_TOOLS}.")
     if not isinstance(body, dict) or not body.get("company") or not body.get("role"):
@@ -685,48 +746,20 @@ def agent_proposal_decision(
         raise HTTPException(status_code=404, detail="Proposal not found.")
     if str(payload.get("user_id") or "") != proposal["user_id"]:
         raise HTTPException(status_code=403, detail="Proposal does not belong to this user.")
+    if proposal["tool"] not in read_db.AGENT_TOOLS and decision != "cancelled":
+        # Legacy rows (the old `apply` tool) stay in history and can be dismissed,
+        # but never approved or rejected into an executable state again.
+        raise HTTPException(
+            status_code=409,
+            detail=f"{proposal['tool']} proposals are no longer supported and cannot be approved.",
+        )
     if proposal["status"] != "pending":
         raise HTTPException(status_code=409, detail=f"Proposal already {proposal['status']}.")
     read_db.decide_agent_proposal(proposal_id, decision)
     return {"proposal_id": proposal_id, "status": decision, "user_id": proposal["user_id"]}
 
 
-@app.post("/agent/proposals/{proposal_id}/answer")
-@limiter.limit("30/minute")
-def agent_proposal_answer(
-    request: Request,
-    proposal_id: int,
-    payload: dict = Body(...),
-    verified=Depends(verify_key),
-):
-    """Human answers the fields of a needs_input apply proposal from the Agent hub.
 
-    Answers land on the proposal (still `pending`) and the agent's daemon re-runs
-    that job with them on its next cycle. The proposal still needs a final
-    approve/reject once the retry reports back."""
-    user_id = str(payload.get("user_id") or "").strip()
-    enforce_signin(request, user_id)
-    answers = payload.get("answers")
-    if not isinstance(answers, dict) or not answers:
-        raise HTTPException(status_code=400, detail="answers must be an object of {field: value}.")
-    proposal = read_db.get_agent_proposal(proposal_id)
-    if not proposal:
-        raise HTTPException(status_code=404, detail="Proposal not found.")
-    if str(payload.get("user_id") or "") != proposal["user_id"]:
-        raise HTTPException(status_code=403, detail="Proposal does not belong to this user.")
-    if proposal["status"] != "pending":
-        raise HTTPException(status_code=409, detail=f"Proposal already {proposal['status']}.")
-    if proposal["tool"] != "apply":
-        raise HTTPException(status_code=400, detail="Only apply proposals can be answered.")
-    if not read_db.answer_agent_proposal(proposal_id, answers, user_id):
-        raise HTTPException(status_code=409, detail="Proposal no longer pending.")
-    return {
-        "proposal_id": proposal_id,
-        "status": "pending",
-        "answered": True,
-        "answers_count": len(answers),
-        "user_id": user_id,
-    }
 
 
 # ── Per-user agent keys & settings (managed from SearchTern) ─────────────────〃
@@ -835,7 +868,7 @@ def agent_policies_delete(request: Request, policy_id: int, payload: dict = Body
     return {"policy_id": policy_id, "deleted": True}
 
 
-# ── For You daily match email ─────────────────────────────────────────────────
+# ── For You match email (one per user every 72 hours) ────────────────────────
 # The frontend keeps the full onboarding profile in Supabase user_metadata and
 # only registers the matching fields + opt-in here. With Supabase configured the
 # email always goes to the session's verified account address, never to an
@@ -860,11 +893,11 @@ def foryou_profile_put(request: Request, payload: dict = Body(...), verified=Dep
 @limiter.limit("10/minute")
 def foryou_unsubscribe(request: Request, token: str = ""):
     ok = bool(token) and foryou.unsubscribe(token)
-    msg = "You're unsubscribed from SearchTern daily matches." if ok else "That unsubscribe link isn't valid."
+    msg = "You're unsubscribed from SearchTern match emails." if ok else "That unsubscribe link isn't valid."
     page = (
         "<!doctype html><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
         "<title>SearchTern</title><body style=\"font-family:Arial,sans-serif;max-width:480px;margin:80px auto;padding:0 16px;color:#172b4d\">"
-        f"<h2>{msg}</h2><p>You can turn daily matches back on from your "
+        f"<h2>{msg}</h2><p>You can turn match emails back on from your "
         f"<a href='{foryou.SITE_URL}/for-you' style='color:#2d7a4f'>For You page</a>.</p></body>"
     )
     return Response(content=page, media_type="text/html", status_code=200 if ok else 404)
@@ -873,5 +906,6 @@ def foryou_unsubscribe(request: Request, token: str = ""):
 @app.post("/foryou/digest/run")
 @limiter.limit("2/minute")
 def foryou_digest_run(request: Request, verified=Depends(verify_key)):
-    """Manual trigger for testing; the scheduler runs it daily."""
+    """Manual trigger. The scheduler calls it every morning; each user is only
+    due once 72 hours have passed since their last successful send."""
     return {"result": foryou.send_daily_digests()}

@@ -171,7 +171,7 @@
     .fy-feed { padding: 18px 16px; }
     .fy-summary { text-align: left; }
 }
-/* ── Toolbar button + drawer (For You on the Internships page) ── */
+/* ── Toolbar button + drawer (For You on the Listings page) ── */
 .foryou-btn { display: inline-flex; align-items: center; gap: 6px; }
 .foryou-btn svg { color: var(--accent-color); }
 .foryou-btn-on { border-color: var(--accent-color); }
