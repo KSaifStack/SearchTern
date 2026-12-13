@@ -106,7 +106,10 @@ class ReadTests(RepositoryCase):
         dataset = repository.dataset()
         self.assertEqual(json.loads(dataset["raw"])["count"], 3)
         self.assertTrue(dataset["etag"].startswith('"'))
-        self.assertEqual(dataset["gzip"], gzip.compress(dataset["raw"], 6))
+        # Compare content, not compressed bytes: gzip headers carry a
+        # timestamp, so byte equality splits whichever side of a second the
+        # build lands on.
+        self.assertEqual(gzip.decompress(dataset["gzip"]).decode(), dataset["raw"])
         sitemap = repository.sitemap()
         for job_id in (1, 2, 3):
             self.assertIn(f"https://searchtern.net/jobs/{job_id}".encode(), sitemap)
