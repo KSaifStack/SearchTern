@@ -2,6 +2,7 @@ from contextlib import asynccontextmanager
 from fastapi import Depends, FastAPI, HTTPException, Request, Header, Response, Body
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import JSONResponse
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
@@ -23,7 +24,9 @@ import scraper
 import ingest
 import read_db
 import foryou
-import dataset_payload
+import catalog
+import catalog_repo
+import catalog_store
 import os
 
 # Checks for api key
@@ -159,25 +162,44 @@ def get_agent_identity(authorization: str = Header(None)):
 logger = logging.getLogger(__name__)
 
 def run_ingest() -> dict:
-    """The one publication path: download, stage, gate, publish the feed.
+    """The one publication path: download, stage, gate, build, publish.
 
-    Shared by the hourly scheduler and POST /update so neither can reach the
-    legacy scraper, which wrote into ``internships`` directly and recorded no
-    feed run — the reason a dead pipeline could still look like a working one.
+    Shared by the hourly scheduler, POST /update and the CLI so none of them can
+    reach the legacy scraper, which wrote into ``internships`` directly and
+    recorded no publication — the reason a dead pipeline could still look like a
+    working one.
 
     Raises ``ingest.IngestBusy`` when another process holds the advisory lock
     and ``ingest.IngestError`` when the feed fails a gate or cannot be read.
     """
+    if SERVE_ONLY:
+        raise ingest.IngestError("catalog role is serve: this process must not publish")
     return ingest.ingest(publish=True)
 
 def refresh_after_publication() -> None:
-    """Drop the listing cache so the next request reads the new generation.
+    """Swap this worker to the generation that was just published.
 
-    Ingestion publishes from its own connection, outside this process's pool,
-    so without this the API keeps serving the pre-publication snapshot until
-    the cache TTL expires.
+    Other workers pick it up from ``catalog/current.json`` on their own refresh
+    loop (``CATALOG_REFRESH_SECONDS``, 60s by default) without a restart.
     """
-    read_db.invalidate_cache()
+    try:
+        catalog_repo.repo().refresh()
+    except Exception as exc:  # noqa: BLE001 - the pointer may not be visible yet
+        logger.error(f"catalog: refresh after publication failed — {exc}")
+
+def _catalog_refresh_loop(repository, stop: threading.Event) -> None:
+    """Poll the generation pointer so a publication reaches every worker."""
+    while not stop.wait(catalog.DEFAULT_REFRESH_SECONDS):
+        try:
+            state = repository.poll()
+        except Exception as exc:  # pragma: no cover - poll already catches
+            logger.error(f"catalog: refresh loop error — {exc}")
+            continue
+        if state == "activated":
+            logger.info("catalog: activated %s", repository.generation())
+        elif state == "failed":
+            logger.warning("catalog: refresh failed, keeping the loaded generation: %s",
+                           repository.active.last_error)
 
 def scheduled_ingest():
     try:
@@ -196,7 +218,8 @@ def scheduled_ingest():
         return
     refresh_after_publication()
     logger.info(
-        f"Scheduler: published {report.get('published')} listings (run {report.get('run_id')})"
+        f"Scheduler: published {report.get('published')} listings "
+        f"(generation {report.get('generation')})"
     )
 
 def scheduled_digest():
@@ -207,7 +230,14 @@ def scheduled_digest():
 
 scheduler = BackgroundScheduler()
 
-def register_jobs() -> None:
+# A serving process reads the catalog and never writes it. Publishing needs the
+# R2 write token, so it runs as its own deployment (CATALOG_ROLE=publish); the
+# default keeps a single-service deployment behaving as before.
+CATALOG_ROLE = (os.environ.get("CATALOG_ROLE") or "publish").strip().lower()
+SERVE_ONLY = CATALOG_ROLE == "serve"
+
+
+def register_jobs(publish: bool = True) -> None:
     """Attach the periodic jobs once, before the scheduler starts.
 
     ``replace_existing`` only replaces a job already in a jobstore, and a
@@ -217,7 +247,7 @@ def register_jobs() -> None:
     emptied the jobstore.
     """
     existing = {job.id for job in scheduler.get_jobs()}
-    if "ingest" not in existing:
+    if publish and "ingest" not in existing:
         scheduler.add_job(scheduled_ingest, CronTrigger(minute=0), id="ingest")
     if "digest" not in existing:
         # 14:20 UTC ≈ 9–10am US Eastern; offset from :00 so it reads a finished publish.
@@ -227,12 +257,32 @@ def register_jobs() -> None:
 async def lifespan(app: FastAPI):
     # Jobs are registered only here, so imports and restarts cannot fire a
     # publication before the app is ready to serve the dataset it produces.
-    register_jobs()
+    register_jobs(publish=not SERVE_ONLY)
     if not scheduler.running:
         scheduler.start()
+
+    # The catalog is loaded before the first request and kept current by a
+    # pointer poll. Startup does not fail when no generation is available yet:
+    # the API answers 503 for catalog endpoints and /health says so, which is
+    # better than refusing to boot and losing the health endpoint too.
+    repository = catalog_repo.configure(
+        store=catalog_store.open_store(read_only=SERVE_ONLY)
+    )
+    if repository.load():
+        logger.info("catalog: generation %s loaded (%s rows)",
+                    repository.generation(), repository.status()["rows"])
+    else:
+        logger.warning("catalog: no generation available at startup")
+    stop = threading.Event()
+    refresher = threading.Thread(
+        target=_catalog_refresh_loop, args=(repository, stop), name="catalog-refresh", daemon=True
+    )
+    refresher.start()
     try:
         yield
     finally:
+        stop.set()
+        refresher.join(timeout=2)
         scheduler.shutdown()
 
 # This connects the backend to the frontend using FastAPI
@@ -257,21 +307,36 @@ app.add_middleware(
 )
 app.add_middleware(GZipMiddleware, minimum_size=1000)
 
+
+def _catalog_unavailable(request: Request, exc: Exception) -> Response:
+    """A missing or unloadable catalog is a 503, never an empty success.
+
+    /health already reports the same condition; a request that would otherwise
+    look like "the board is empty" must not be cacheable or look healthy.
+    """
+    return Response(
+        content='{"detail":"Catalog is not available."}',
+        status_code=503,
+        media_type="application/json",
+        headers={"Retry-After": "60", "Cache-Control": "no-store"},
+    )
+
+
+app.add_exception_handler(catalog.CatalogUnavailable, _catalog_unavailable)
+
 #Checks health. "status" is the pipeline's freshness (healthy/running/
 #degraded/stale/failed/never), never a hardcoded "Active": the API can answer
 #requests for weeks after the last successful scrape, which is how the dead
 #feed went unnoticed.
-@app.get("/health")
-@app.head("/health")
 def health():
     next_run = scheduler.get_jobs()[0].next_run_time if scheduler.get_jobs() else None
     try:
-        pipeline = read_db.pipeline_health()
+        pipeline = catalog_repo.repo().health()
     except Exception:
         # A health check that 500s is unusable during the incident it exists
-        # for. Report the pipeline as failed without echoing the driver error.
-        logger.warning("health: pipeline status unavailable", exc_info=True)
-        pipeline = read_db.health_unavailable()
+        # for. Report the catalog as failed without echoing the driver error.
+        logger.warning("health: catalog status unavailable", exc_info=True)
+        pipeline = catalog_repo.unavailable_health()
     return {
         **pipeline,
         "service": "ok",
@@ -279,6 +344,59 @@ def health():
         # Kept for older clients; same value as last_success.
         "last_scrape": str(pipeline["last_success"]) if pipeline["last_success"] else "never",
     }
+
+
+@app.get("/health")
+@app.head("/health")
+def health_endpoint():
+    """The body above, with a status a load balancer can act on.
+
+    No activated generation means no catalog endpoint can succeed, so the
+    instance is not ready: 503, not 200 with ``status: never``. An instance
+    that has a generation keeps 200 while storage is temporarily unreachable
+    (``catalog_state`` goes degraded), because it is still serving.
+    """
+    body = health()
+    return JSONResponse(
+        status_code=200 if body.get("catalog_loaded") else 503,
+        content=body,
+    )
+
+
+@app.get("/livez")
+@app.head("/livez")
+def livez():
+    """Liveness only: this process answers requests.
+
+    No catalog, no storage, no database. A liveness probe that fails here should
+    restart the process; nothing else should.
+    """
+    return {"status": "alive"}
+
+
+@app.get("/readyz")
+@app.head("/readyz")
+def readyz():
+    """Readiness: a generation is activated locally, so reads can be served.
+
+    Reads only the in-process activation state -- no network -- so a probe every
+    few seconds costs nothing. A storage outage does not make an instance
+    unready: it keeps serving the generation it already has, and /health reports
+    the degraded state with detail.
+    """
+    try:
+        state = catalog_repo.repo().status()
+    except Exception:  # noqa: BLE001 - an unconfigured repository is simply not ready
+        state = {}
+    ready = state.get("generation") is not None
+    return JSONResponse(
+        status_code=200 if ready else 503,
+        content={
+            "ready": ready,
+            "catalog_generation": state.get("generation"),
+            "catalog_state": state.get("state"),
+        },
+    )
 
 #Lists the data sources the Listing feed pulls from (fetched from the
 #SearchTern-Listings sources manifest; falls back to local source list).
@@ -334,6 +452,11 @@ def sources(request: Request):
 @app.post("/update")
 @limiter.limit("5/minute")
 def update_base(request: Request, verified=Depends(verify_key)):
+    if SERVE_ONLY:
+        raise HTTPException(
+            status_code=409,
+            detail="This service does not publish the catalog; use the publisher service.",
+        )
     try:
         report = run_ingest()
     except ingest.IngestBusy as exc:
@@ -343,7 +466,7 @@ def update_base(request: Request, verified=Depends(verify_key)):
         raise HTTPException(status_code=500, detail="Scrape failed.") from exc
     if report.get("status") == "published":
         refresh_after_publication()
-    return {"result": read_db.recent_internships()}
+    return {"result": catalog_repo.repo().recent()}
 
 #Search recent internships
 # The body and ETag are precomputed per cache generation (dataset_payload):
@@ -351,7 +474,7 @@ def update_base(request: Request, verified=Depends(verify_key)):
 @app.get("/recent")
 @limiter.limit("30/minute")
 def pull_recent(request: Request, response: Response):
-    art = dataset_payload.legacy_artifact()
+    art = catalog_repo.repo().recent_artifact()
     headers = {
         "ETag": art["etag"],
         "Cache-Control": "public, max-age=300, must-revalidate",
@@ -369,7 +492,9 @@ def pull_recent(request: Request, response: Response):
 @app.get("/dataset")
 @limiter.limit("60/minute")
 def dataset(request: Request, response: Response, v: str = ""):
-    art = dataset_payload.compact_artifact()
+    # Served straight from the generation artifact: the same bytes the
+    # publisher uploaded, with the ETag/version computed when it was built.
+    art = catalog_repo.repo().dataset()
     headers = {
         "ETag": art["etag"],
         # Versioned by ETag only: there is one artifact per scrape, so a client
@@ -390,25 +515,15 @@ def dataset(request: Request, response: Response, v: str = ""):
         return Response(content=art["gzip"], media_type="application/json", headers=headers)
     return Response(content=art["raw"], media_type="application/json", headers=headers)
 
-# Sitemap, rebuilt per request from the in-memory listing cache. It used to be a
-# build artifact, which froze it at deploy time: after one day's scraping a third
-# of its URLs were deleted jobs and half the live feed had no URL at all.
-_SITE = "https://searchtern.net"
-_STATIC_SITEMAP_URLS = (
-    (f"{_SITE}/", "1.0"),
-    (f"{_SITE}/jobs", "0.9"),
-    (f"{_SITE}/privacy", "0.3"),
-)
-
+# Sitemap, served from the generation's prebuilt artifact. It used to be a
+# deploy-time file, which froze it: after a day of scraping, a third of its URLs
+# were deleted jobs and half the live feed had no URL at all.
 @app.get("/sitemap.xml")
 @limiter.limit("10/minute")
 def sitemap(request: Request):
-    jobs = read_db.recent_internships()
-    lines = [f"  <url><loc>{u}</loc><priority>{p}</priority></url>" for u, p in _STATIC_SITEMAP_URLS]
-    lines += [f"  <url><loc>{_SITE}/jobs/{j['id']}</loc><priority>0.6</priority></url>" for j in jobs]
-    body = ('<?xml version="1.0" encoding="UTF-8"?>\n'
-            '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
-            + "\n".join(lines) + "\n</urlset>\n").encode()
+    # The published artifact, built from the same rows as every other artifact,
+    # so the sitemap cannot list a job the dataset does not have.
+    body = catalog_repo.repo().sitemap()
     return Response(content=body, media_type="application/xml",
                     headers={"Cache-Control": "public, max-age=300, s-maxage=3600, must-revalidate"})
 
@@ -416,7 +531,7 @@ def sitemap(request: Request):
 @app.get("/count")
 @limiter.limit("30/minute")
 def listing_count(request: Request):
-    return {"result": len(read_db.recent_internships())}
+    return {"result": catalog_repo.repo().count()}
 
 #Resolve a job's current numeric id from its content fingerprint. Tracked jobs
 #store fingerprints (stable across rescrapes) but detail links need the live id.
@@ -425,20 +540,19 @@ def listing_count(request: Request):
 def job_lookup(request: Request, company: str = "", role: str = "", location: str = ""):
     if not (company or role or location):
         raise HTTPException(status_code=400, detail="company, role, or location required.")
-    want = _job_fingerprint(company, role, location)
-    for job in read_db.recent_internships():
-        if _job_fingerprint(job.get("company"), job.get("role"), job.get("location")) == want:
-            return {"result": {"id": job.get("id")}}
+    job = catalog_repo.repo().lookup(company, role, location)
+    if job:
+        return {"result": {"id": job.get("id")}}
     raise HTTPException(status_code=404, detail="Job not found.")
 
 #Single internship by id — powers the public /jobs/<id> detail pages
 @app.get("/jobs/{job_id}")
 @limiter.limit("60/minute")
 def job_detail(request: Request, job_id: int):
-    job = read_db.get_internship(job_id)
+    # Ids are derived from the listing's content fingerprint, so a job that left
+    # the feed is simply absent: there is no separate tombstone table to consult.
+    job = catalog_repo.repo().job(job_id)
     if not job:
-        if read_db.job_pruned(job_id):
-            raise HTTPException(status_code=410, detail="Listing no longer available.")
         raise HTTPException(status_code=404, detail="Job not found.")
     return {"result": job}
 
@@ -446,19 +560,19 @@ def job_detail(request: Request, job_id: int):
 @app.get("/location")
 @limiter.limit("10/minute")
 def location_base(request: Request, searchterm: str):
-    return {"result": read_db.search_location(searchterm)}
+    return {"result": catalog_repo.repo().by_location(searchterm)}
 
 #Search internships
 @app.get("/keywords")
 @limiter.limit("10/minute")
 def keyword_base(request: Request, searchterm: str):
-    return {"result": read_db.find_keywords(searchterm)}
+    return {"result": catalog_repo.repo().by_keywords(searchterm)}
 
 #All open roles at a given company
 @app.get("/company")
 @limiter.limit("10/minute")
 def company_base(request: Request, name: str):
-    return {"result": read_db.search_company(name)}
+    return {"result": catalog_repo.repo().by_company(name)}
 
 
 # ── Agent bridge (Hermes / Claude Code / opencode) ────────────────────────────
@@ -498,12 +612,15 @@ def agent_search(
     user_id: str = Depends(get_agent_identity),
 ):
     limit = max(1, min(limit, 100))
+    repository = catalog_repo.repo()
     if q.strip():
-        jobs = read_db.find_keywords(q.strip())
+        jobs = repository.by_keywords(q.strip())
     elif location.strip():
-        jobs = read_db.search_location(location.strip())
+        jobs = repository.by_location(location.strip())
     else:
-        jobs = read_db.recent_internships()
+        # No filter: only the first `limit` rows are read, not all 79k.
+        with repository.candidate_rows(limit) as rows:
+            jobs = list(rows)
     read_db.touch_agent_health(user_id, action="search", search_at=read_db.now(), search_count=len(jobs))
     return {
         "query": {"q": q, "location": location},
@@ -567,14 +684,9 @@ _TRACKER_STATUSES = ("Saved", "Applied", "Interview", "Offer", "Rejected")
 def _job_fingerprint(company, role, location):
     """Content-based fingerprint matching the frontend makeJobFingerprint().
 
-    Stable across backend ID rotation so the tracker row keys line up between
-    the UI and the agent proposals."""
-    def norm(s):
-        s = (s or "").lower()
-        s = re.sub(r"[^a-z0-9\s]", "", s)
-        s = re.sub(r"\s+", " ", s).strip()
-        return s
-    return f"{norm(company)}|{norm(role)}|{norm(location)}"
+    Stable across id changes so the tracker row keys line up between the UI and
+    the agent proposals. The catalog builder uses the same function."""
+    return catalog_repo.job_fingerprint(company, role, location)
 
 
 def _execute_tracker_mutation(user_id, tool, body):

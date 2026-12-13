@@ -1,5 +1,11 @@
 # Delivering the listing dataset
 
+> Superseded in part. The dataset is now a prebuilt artifact inside a catalog
+> generation (`docs/catalog-architecture.md`); the in-memory snapshot cache and
+> the per-request `/dataset` cache described below no longer exist. The
+> client-side reasoning — download once, cache in IndexedDB, do not page the
+> catalog — still holds, and so do the measured request costs.
+
 How `/jobs` gets 79,601 listings to the browser, what each request costs, and
 why the dataset is downloaded once instead of paged. Numbers below are from a
 local run against a disposable Postgres holding the real published feed

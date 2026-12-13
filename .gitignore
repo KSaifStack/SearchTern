@@ -34,3 +34,7 @@ frontend/.env.local
 __pycache__/
 test.py
 backend/.venv/
+
+# Local catalog store and activation cache (never committed)
+backend/.catalog
+backend/.catalog-cache

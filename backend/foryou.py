@@ -24,6 +24,7 @@ from time import time
 
 import psycopg2.extras
 
+import catalog_repo
 import read_db
 
 logger = logging.getLogger(__name__)
@@ -602,6 +603,22 @@ def _deliver_one(row, jobs):
         conn.close()
 
 
+class _CatalogCandidates:
+    """Re-iterable view of the catalog for ranking.
+
+    Each pass takes its own lease on the active generation and streams rows, so
+    every due user is ranked against one complete, current catalog without
+    loading 79k listings into memory for the whole run.
+    """
+
+    def __iter__(self):
+        with catalog_repo.repo().candidate_rows() as rows:
+            yield from rows
+
+    def __len__(self):
+        return catalog_repo.repo().count()
+
+
 def send_daily_digests():
     """Email every due, opted-in user their top unsent matches.
 
@@ -625,7 +642,7 @@ def send_daily_digests():
         finally:
             conn.close()
 
-        jobs = read_db.recent_internships()
+        jobs = _CatalogCandidates()
         counts = {"sent": 0, "no_match": 0, "failed": 0, "claimed_elsewhere": 0}
         for row in due:
             try:
