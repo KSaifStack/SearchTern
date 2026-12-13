@@ -9,6 +9,9 @@ slowapi==0.1.10
 apscheduler==3.11.3
 python-dotenv==1.2.3
 psycopg2-binary==2.9.13
+# Catalog generations on Cloudflare R2 (S3 API). Optional at import time: only
+# the R2 backend imports it, so local mode runs without it installed.
+boto3==1.44.23
 
 # Transitives that fail at import rather than at runtime, so pinning only the
 # direct deps above is not enough — fastapi 0.141.1 already resolves starlette

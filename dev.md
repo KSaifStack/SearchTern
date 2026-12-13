@@ -22,6 +22,9 @@ Create `backend/.env` (you can copy `backend/.env.template`):
 ```env
 API_KEY=your_secure_random_string_here
 DATABASE_URL=postgresql://postgres:password@localhost:5432/searchtern
+# Mandatory. No default: the backend refuses to start without it.
+# Use `local` for a checkout; deployed environments use `r2`.
+CATALOG_STORE=local
 
 # Optional — the AI Agent bridge. Lets agents READ the user's tracker
 # (tracked_jobs table) and synced resume, and enforces the signed-in gate

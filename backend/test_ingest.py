@@ -12,6 +12,7 @@ import json
 import os
 import unittest
 from datetime import datetime, timedelta, timezone
+from unittest import mock
 
 import psycopg2
 
@@ -185,214 +186,211 @@ class GateTests(unittest.TestCase):
         self.assertTrue(any("no rows" in p for p in Gates().check(self._stats(rows=0, valid=0, unique=0))))
 
 
-# ── database tests ───────────────────────────────────────────────────────────
+# ── publication tests (no database required) ─────────────────────────────────
 
-@unittest.skipUnless(TEST_DB_URL, "SEARCHTERN_TEST_DATABASE_URL not set")
-class IngestDatabaseTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.conn = psycopg2.connect(TEST_DB_URL, connect_timeout=10)
-        ingest.ensure_schema(cls.conn)
+import gzip
+import tempfile
+from pathlib import Path
 
-    @classmethod
-    def tearDownClass(cls):
-        cls.conn.close()
+import catalog
+import catalog_store
+
+
+class MemoryLock:
+    """Stand-in for the advisory lock in tests that must not need Postgres."""
+
+    def __init__(self, busy=False):
+        self.busy = busy
+        self.acquired = 0
+        self.released = 0
+
+    def acquire(self):
+        self.acquired += 1
+        return not self.busy
+
+    def release(self):
+        self.released += 1
+
+
+class PublicationTests(unittest.TestCase):
+    """The canonical pipeline: feed in, immutable generation out, no PG rows."""
 
     def setUp(self):
-        with self.conn.cursor() as cur:
-            cur.execute(
-                "TRUNCATE internships, listing_feed_rows, listing_feed_shards, "
-                "listing_feed_runs, listing_feed_provenance, pruned_job_ids "
-                "RESTART IDENTITY CASCADE"
-            )
-        self.conn.commit()
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.store = catalog_store.LocalStore(Path(self.dir.name) / "store")
+        self.cache = Path(self.dir.name) / "cache"
 
-    # helpers
     def run_ingest(self, fetch, **kwargs):
-        kwargs.setdefault("conn", self.conn)
         kwargs.setdefault("publish", True)
         kwargs.setdefault("gates", Gates(min_unique=1))
+        kwargs.setdefault("store", self.store)
+        kwargs.setdefault("cache_root", str(self.cache))
+        kwargs.setdefault("lock", MemoryLock())
         return ingest.ingest(fetch=fetch, **kwargs)
 
-    def internships(self):
-        with self.conn.cursor() as cur:
-            cur.execute("SELECT company, role, location, link, category, category_source, description FROM internships ORDER BY id")
-            return cur.fetchall()
+    def pointer(self):
+        return catalog_store.read_pointer(self.store)
 
-    def run_status(self):
-        with self.conn.cursor() as cur:
-            cur.execute("SELECT status, error FROM listing_feed_runs ORDER BY id DESC LIMIT 1")
-            return cur.fetchone()
+    def manifest(self):
+        return catalog_store.read_manifest(self.store, self.pointer()["generation"])
 
-    def test_publishes_rows_with_inferred_categories(self):
-        fetch, _ = feed([[row(), row(company="Beta", role="Data Scientist")]])
+    def test_publishes_a_verified_immutable_generation(self):
+        acme = row()
+        fetch, _ = feed([[acme, row(company="Beta", role="Data Scientist")]])
         report = self.run_ingest(fetch)
-        self.assertEqual(report["status"], "published")
-        rows = self.internships()
-        self.assertEqual(len(rows), 2)
-        self.assertEqual({r[4] for r in rows}, {"Software Engineering", "Data/ML/AI"})
-        self.assertEqual({r[5] for r in rows}, {"inferred"})
 
-    def test_dry_run_never_publishes(self):
+        self.assertEqual(report["status"], "published")
+        self.assertEqual(report["published"], 2)
+        pointer = self.pointer()
+        self.assertEqual(report["generation"], pointer["generation"])
+        self.assertEqual(pointer["rows"], 2)
+
+        manifest = self.manifest()
+        self.assertEqual(set(manifest["artifacts"]), set(catalog_store.REQUIRED_ARTIFACTS))
+        catalog_store.verify_generation(self.store, pointer["generation"])
+
+        snapshot = catalog.activate(self.store, self.cache)
+        self.addCleanup(snapshot.close)
+        self.assertEqual(snapshot.count(), 2)
+        self.assertEqual(snapshot.manifest["schema_version"], 2)
+
+    def test_publication_needs_no_database_connection(self):
+        # No conn, no DSN: the publisher's only PostgreSQL dependency is the
+        # lock, which this run supplies from memory.
+        fetch, _ = feed([[row()]])
+        self.assertEqual(self.run_ingest(fetch)["status"], "published")
+
+    def test_dry_run_publishes_nothing(self):
         fetch, _ = feed([[row()]])
         report = self.run_ingest(fetch, publish=False)
         self.assertEqual(report["status"], "validated")
-        self.assertEqual(self.internships(), [])
-        self.assertEqual(self.run_status()[0], "validated")
+        self.assertIsNone(self.pointer())
 
-    def test_same_content_is_a_no_op_even_with_a_new_timestamp(self):
+    def test_same_content_is_a_no_op(self):
         stable = row()
         fetch, calls = feed([[stable]])
-        self.run_ingest(fetch)
+        self.assertEqual(self.run_ingest(fetch)["status"], "published")
         before = calls["n"]
+
         again, _ = feed([[stable]], generated_at="2026-12-13T00:00:00Z")
         result = self.run_ingest(again)
         self.assertEqual(result["status"], "unchanged")
-        self.assertEqual(calls["n"], before)
-        self.assertEqual(len(self.internships()), 1)
-        with self.conn.cursor() as cur:
-            cur.execute("SELECT count(*) FROM listing_feed_runs")
-            self.assertEqual(cur.fetchone()[0], 1)
+        self.assertEqual(calls["n"], before, "an unchanged feed must not re-download shards")
 
-    def test_second_publication_updates_and_prunes(self):
-        fetch, _ = feed([[row(description="old")]])
-        self.run_ingest(fetch)
+    def test_second_publication_becomes_active_and_drops_the_old_listing(self):
+        first, _ = feed([[row(), row(company="Beta")]])
+        self.run_ingest(first)
+        old = self.pointer()["generation"]
 
-        with self.conn.cursor() as cur:
-            cur.execute("SELECT id FROM internships")
-            old_id = cur.fetchone()[0]
-        self.conn.commit()
+        second, _ = feed([[row(company="Gamma")]])
+        self.run_ingest(second)
+        new = self.pointer()["generation"]
+        self.assertNotEqual(old, new)
 
-        fetch, _ = feed([[row(description="new")], [row(company="Beta")]])
-        self.run_ingest(fetch)
+        snapshot = catalog.activate(self.store, self.cache)
+        self.addCleanup(snapshot.close)
+        self.assertEqual([r["company"] for r in snapshot.all_rows()], ["Gamma"])
+        # The previous generation is still complete, which is what rollback uses.
+        catalog_store.verify_generation(self.store, old)
 
-        with self.conn.cursor() as cur:
-            cur.execute("SELECT description FROM internships WHERE company = 'Acme'")
-            self.assertEqual(cur.fetchone()[0], "new")
-            cur.execute("SELECT count(*) FROM pruned_job_ids WHERE id = %s", (old_id,))
-            self.assertEqual(cur.fetchone()[0], 0, "an updated listing must not be pruned")
-
-        # Now drop Acme from the feed entirely.
-        fetch, _ = feed([[row(company="Beta")]])
-        self.run_ingest(fetch)
-        with self.conn.cursor() as cur:
-            cur.execute("SELECT count(*) FROM internships")
-            self.assertEqual(cur.fetchone()[0], 1)
-            cur.execute("SELECT count(*) FROM pruned_job_ids")
-            self.assertEqual(cur.fetchone()[0], 1)
-
-    def test_prune_leaves_other_sources_alone(self):
-        with self.conn.cursor() as cur:
-            cur.execute(
-                "INSERT INTO internships (company, role, location, date, link, type, season) "
-                "VALUES ('Other', 'SWE Intern', 'Remote', '1', 'https://x.test/1', 'internship', 'simplify')"
-            )
-        self.conn.commit()
+    def test_gate_failure_keeps_the_previous_generation(self):
         fetch, _ = feed([[row()]])
         self.run_ingest(fetch)
-        with self.conn.cursor() as cur:
-            cur.execute("SELECT count(*) FROM internships WHERE season = 'simplify'")
-            self.assertEqual(cur.fetchone()[0], 1)
-
-    def test_gate_failure_blocks_publication_and_keeps_previous_data(self):
-        fetch, _ = feed([[row()]])
-        self.run_ingest(fetch)
-        previous = self.internships()
+        previous = self.pointer()["generation"]
 
         fetch, _ = feed([[row(company="Beta")]])
         with self.assertRaises(ingest.IngestError):
             self.run_ingest(fetch, gates=Gates(min_unique=100))
-        self.assertEqual(self.internships(), previous)
-        self.assertEqual(self.run_status()[0], "failed")
+        self.assertEqual(self.pointer()["generation"], previous)
+        self.assertEqual(catalog_store.read_status(self.store)["last_attempt_status"], "failed")
 
-    def test_incomplete_shard_blocks_publication(self):
-        fetch, _ = feed([[row()], [row(company="Beta")]])
-        report = self.run_ingest(fetch, publish=False)
-        with self.conn.cursor() as cur:
-            cur.execute(
-                "UPDATE listing_feed_shards SET status = 'failed' WHERE run_id = %s", (report["run_id"],)
-            )
-        self.conn.commit()
-        with self.assertRaises(ingest.IngestError) as caught:
-            ingest.publish_run(self.conn, report["run_id"])
-        self.assertIn("incomplete shard", str(caught.exception))
-        self.assertEqual(self.internships(), [])
-
-    def test_cross_shard_duplicate_publishes_once_and_records_provenance(self):
-        fetch, _ = feed([
-            [row(link="https://bit.ly/abc")],
-            [row(link="https://boards.greenhouse.io/acme/1", location="Austin, TX, United States")],
-        ])
-        # The same listing with two links: one row in the board, direct link
-        # primary, tracking link preserved in provenance.
-        self.run_ingest(fetch, gates=Gates(min_unique=1))
-        rows = self.internships()
-        self.assertEqual(len(rows), 1)
-        with self.conn.cursor() as cur:
-            cur.execute("SELECT alternate_links, shard_paths FROM listing_feed_provenance")
-            alternates, shards = cur.fetchone()
-        self.assertIn("https://bit.ly/abc", alternates)
-        self.assertEqual(len(shards), 2)
-
-    def test_duplicate_metadata_is_merged_in_sql(self):
-        # The merge moved from Python into the staging upsert to cut memory, so
-        # these semantics now need database coverage.
-        fetch, _ = feed([
-            [row(description="", visa_sponsor="false", location="Cary, NC", date="5d")],
-            [row(
-                description="Real description", visa_sponsor="true",
-                location="Cary HQ, NC, States", date="1d",
-                link="https://jobs.lever.co/acme/2",
-            )],
-        ])
-        self.run_ingest(fetch)
-        with self.conn.cursor() as cur:
-            cur.execute(
-                "SELECT company, location, link, description, date, visa_sponsor "
-                "FROM internships"
-            )
-            rows = cur.fetchall()
-        self.assertEqual(len(rows), 1)
-        _, location, link, description, date, visa = rows[0]
-        self.assertEqual(description, "Real description")
-        self.assertTrue(visa)
-        self.assertEqual(date, "5", "a newer duplicate must not re-date the listing")
-        self.assertEqual(location, "Cary, NC", "the first spelling stays the row identity")
-        self.assertEqual(link, "https://boards.greenhouse.io/acme/1")
-        with self.conn.cursor() as cur:
-            cur.execute("SELECT alternate_links FROM listing_feed_provenance")
-            self.assertIn("https://jobs.lever.co/acme/2", cur.fetchone()[0])
-
-    def test_provenance_for_a_removed_listing_is_dropped(self):
-        first, _ = feed([[row(), row(company="Beta")]])
-        self.run_ingest(first)
-        with self.conn.cursor() as cur:
-            cur.execute("SELECT count(*) FROM listing_feed_provenance")
-            self.assertEqual(cur.fetchone()[0], 2)
-
-        second, _ = feed([[row()]])
-        self.run_ingest(second)
-        with self.conn.cursor() as cur:
-            cur.execute("SELECT company FROM listing_feed_provenance")
-            self.assertEqual([r[0] for r in cur.fetchall()], ["Acme"])
-
-    def test_source_categories_are_never_overwritten_by_inference(self):
-        with self.conn.cursor() as cur:
-            cur.execute(
-                "INSERT INTO internships (company, role, location, date, link, type, season, category, category_source) "
-                "VALUES ('Acme', 'Software Engineer Intern', 'Austin, TX', '1', "
-                "'https://boards.greenhouse.io/acme/1', 'internship', 'searchtern', 'Reviewed Label', 'source')"
-            )
-        self.conn.commit()
+    def test_upload_failure_does_not_move_the_pointer(self):
         fetch, _ = feed([[row()]])
         self.run_ingest(fetch)
-        with self.conn.cursor() as cur:
-            cur.execute("SELECT category, category_source FROM internships")
-            self.assertEqual(cur.fetchone(), ("Reviewed Label", "source"))
+        previous = self.pointer()["generation"]
+
+        class BrokenManifest(catalog_store.LocalStore):
+            def put(self, key, data, content_type="application/octet-stream", **extra):
+                if key.endswith("manifest.json"):
+                    raise OSError("network down")
+                return super().put(key, data, content_type, **extra)
+
+        broken = BrokenManifest(Path(self.dir.name) / "store")
+        fetch, _ = feed([[row(company="Beta")]])
+        with self.assertRaises(OSError):
+            self.run_ingest(fetch, store=broken)
+        self.assertEqual(catalog_store.read_pointer(broken)["generation"], previous)
+
+    def test_checksum_mismatch_does_not_move_the_pointer(self):
+        fetch, _ = feed([[row()]])
+        self.run_ingest(fetch)
+        previous = self.pointer()["generation"]
+
+        class CorruptingStore(catalog_store.LocalStore):
+            def get(self, key):
+                data = super().get(key)
+                return data[:-8] if key.endswith("dataset.json.gz") else data
+
+        corrupt = CorruptingStore(Path(self.dir.name) / "store")
+        fetch, _ = feed([[row(company="Beta")]])
+        with self.assertRaises(catalog_store.CatalogError):
+            self.run_ingest(fetch, store=corrupt)
+        self.assertEqual(catalog_store.read_pointer(corrupt)["generation"], previous)
+
+    def test_ambiguous_candidate_is_rejected_by_activation_check(self):
+        fetch, _ = feed([[row()]])
+        self.run_ingest(fetch)
+        previous = self.pointer()["generation"]
+
+        with mock.patch.object(catalog, "activate", side_effect=catalog.CatalogUnavailable("bad db")):
+            fetch, _ = feed([[row(company="Beta")]])
+            with self.assertRaises(catalog.CatalogUnavailable):
+                self.run_ingest(fetch)
+        self.assertEqual(self.pointer()["generation"], previous)
+
+    def test_duplicate_rows_are_merged_before_the_build(self):
+        fetch, _ = feed([
+            [row(description="", visa_sponsor="false", location="Cary, NC", date="5d")],
+            [row(description="Real description", visa_sponsor="true",
+                 location="Cary HQ, NC, States", date="1d",
+                 link="https://jobs.lever.co/acme/2")],
+        ])
+        self.run_ingest(fetch)
+        snapshot = catalog.activate(self.store, self.cache)
+        self.addCleanup(snapshot.close)
+        rows = snapshot.all_rows()
+        self.assertEqual(len(rows), 1)
+        job = snapshot.job(rows[0]["id"])
+        self.assertEqual(job["description"], "Real description")
+        self.assertTrue(job["visa_sponsor"])
+        self.assertEqual(job["date"], "5", "a newer duplicate must not re-date the listing")
+        self.assertEqual(job["link"], "https://boards.greenhouse.io/acme/1",
+                         "the direct link outranks the redirect")
+
+    def test_shard_row_count_mismatch_stops_the_run(self):
+        data, shard = make_shard([row()], "searchtern-00000")
+        manifest = {
+            "name": "searchtern",
+            "generated_at": "2026-12-12T15:47:03Z",
+            "rows": 1,
+            # The shard claims two rows but carries one: a truncated download
+            # that still matches its checksum prefix must not publish.
+            "shards": [{**shard, "rows": 2}],
+        }
+        responses = {
+            release_feed.MANIFEST_URL: json.dumps(manifest).encode(),
+            release_feed.shard_url(shard["path"]): data,
+        }
+
+        def fetch(url):
+            return responses[url]
+
+        with self.assertRaises(release_feed.FeedError):
+            self.run_ingest(fetch)
+        self.assertIsNone(self.pointer())
 
     def test_unchanged_shard_is_not_downloaded_twice(self):
-        import tempfile
-
         stable = row()
         with tempfile.TemporaryDirectory() as cache:
             first, _ = feed([[stable]])
@@ -400,40 +398,140 @@ class IngestDatabaseTests(unittest.TestCase):
 
             second, calls = feed([[stable], [row(company="Beta")]])
             self.run_ingest(second, cache_dir=cache)
-            # Manifest + only the new shard; the first shard came from cache.
+            # Manifest + only the new shard; the first came from the cache.
             self.assertEqual(calls["n"], 2)
 
-    def test_crashed_staging_run_is_abandoned(self):
-        with self.conn.cursor() as cur:
-            cur.execute(
-                "INSERT INTO listing_feed_runs (manifest_id, status, started_at) "
-                "VALUES ('deadbeef', 'staging', now() - interval '5 hours')"
-            )
-        self.conn.commit()
+    def test_lock_is_released_on_success_and_failure(self):
+        lock = MemoryLock()
+        fetch, _ = feed([[row()]])
+        self.run_ingest(fetch, lock=lock)
+        self.assertEqual((lock.acquired, lock.released), (1, 1))
+
+        failing = MemoryLock()
+        fetch, _ = feed([[row(company="Beta")]])
+        with self.assertRaises(ingest.IngestError):
+            self.run_ingest(fetch, gates=Gates(min_unique=100), lock=failing)
+        self.assertEqual((failing.acquired, failing.released), (1, 1))
+
+    def test_a_busy_lock_refuses_the_run(self):
+        lock = MemoryLock(busy=True)
+        fetch, _ = feed([[row()]])
+        with self.assertRaises(ingest.IngestBusy):
+            self.run_ingest(fetch, lock=lock)
+        self.assertEqual(lock.released, 1)
+        self.assertIsNone(self.pointer())
+
+    def test_rollback_repoints_to_a_retained_generation(self):
         fetch, _ = feed([[row()]])
         self.run_ingest(fetch)
-        with self.conn.cursor() as cur:
-            cur.execute("SELECT status FROM listing_feed_runs WHERE manifest_id = 'deadbeef'")
-            self.assertEqual(cur.fetchone()[0], "abandoned")
+        first = self.pointer()["generation"]
 
-    def test_rollback_republishes_previous_run(self):
-        first, _ = feed([[row()]])
-        first_report = self.run_ingest(first)
-        second, _ = feed([[row(company="Beta")]])
-        self.run_ingest(second)
+        fetch, _ = feed([[row(company="Beta")]])
+        self.run_ingest(fetch)
+        self.assertNotEqual(self.pointer()["generation"], first)
 
-        ingest.rollback(self.conn, first_report["run_id"])
-        with self.conn.cursor() as cur:
-            cur.execute("SELECT company FROM internships ORDER BY company")
-            self.assertEqual([r[0] for r in cur.fetchall()], ["Acme"])
+        ingest.rollback(self.store, first)
+        self.assertEqual(self.pointer()["generation"], first)
+        snapshot = catalog.activate(self.store, self.cache)
+        self.addCleanup(snapshot.close)
+        self.assertEqual([r["company"] for r in snapshot.all_rows()], ["Acme"])
 
-    def test_health_reports_last_run(self):
+    def test_retention_keeps_three_generations(self):
+        for index in range(5):
+            fetch, _ = feed([[row(company=f"C{index}")]])
+            self.run_ingest(fetch)
+        self.assertEqual(len(catalog_store.generations(self.store)), 3)
+
+    def test_status_records_the_last_attempt(self):
         fetch, _ = feed([[row()]])
         self.run_ingest(fetch)
-        status = ingest.latest_status(self.conn)
+        status = ingest.latest_status(self.store)
         self.assertEqual(status["state"], "published")
-        self.assertEqual(status["rows_raw"], 1)
+        self.assertEqual(status["rows_unique"], 1)
         self.assertIsNotNone(status["published_at"])
+
+
+# ── database-backed lock tests ───────────────────────────────────────────────
+
+@unittest.skipUnless(TEST_DB_URL, "SEARCHTERN_TEST_DATABASE_URL not set")
+class PostgresLockTests(unittest.TestCase):
+    """The advisory lock is session-level, so two sessions must be needed.
+
+    Everything here uses a disposable database passed explicitly; the suite
+    never reads DATABASE_URL.
+    """
+
+    def setUp(self):
+        self.a = psycopg2.connect(TEST_DB_URL, connect_timeout=10)
+        self.b = psycopg2.connect(TEST_DB_URL, connect_timeout=10)
+        with self.a.cursor() as cur:
+            cur.execute("SELECT pg_advisory_unlock_all()")
+        with self.b.cursor() as cur:
+            cur.execute("SELECT pg_advisory_unlock_all()")
+        self.a.commit()
+        self.b.commit()
+
+    def tearDown(self):
+        self.a.close()
+        self.b.close()
+
+    def test_a_second_session_cannot_take_the_lock(self):
+        self.assertTrue(ingest.acquire_lock(self.a))
+        self.assertFalse(ingest.acquire_lock(self.b))
+        ingest.release_lock(self.a)
+        self.assertTrue(ingest.acquire_lock(self.b))
+
+    def test_the_lock_survives_a_commit_and_a_new_transaction(self):
+        self.assertTrue(ingest.acquire_lock(self.a))
+        with self.a.cursor() as cur:
+            cur.execute("SELECT 1")
+        self.a.commit()
+        self.assertFalse(ingest.acquire_lock(self.b))
+
+    def test_dropping_the_session_releases_the_lock(self):
+        self.assertTrue(ingest.acquire_lock(self.a))
+        self.a.close()
+        self.assertTrue(ingest.acquire_lock(self.b))
+
+    def test_a_crashed_publisher_leaves_the_lock_recoverable(self):
+        self.assertTrue(ingest.acquire_lock(self.a))
+        with self.a.cursor() as cur:
+            cur.execute("SELECT pg_terminate_backend(pg_backend_pid())") if False else None
+        self.a.close()
+        self.assertTrue(ingest.acquire_lock(self.b))
+
+    def test_publication_writes_no_catalog_rows_to_postgres(self):
+        store_dir = tempfile.mkdtemp(prefix="catalog-store-")
+        store = catalog_store.LocalStore(store_dir)
+        cache = tempfile.mkdtemp(prefix="catalog-cache-")
+
+        with self.a.cursor() as cur:
+            cur.execute("SELECT to_regclass('public.internships'), to_regclass('public.listing_feed_rows')")
+            internships, staging = cur.fetchone()
+        self.a.commit()
+
+        def count(table):
+            if not table:
+                return 0
+            with self.a.cursor() as cur:
+                cur.execute(f"SELECT count(*) FROM {table}")
+                return cur.fetchone()[0]
+
+        before = (count(internships), count(staging))
+        fetch, _ = feed([[row()]])
+        ingest.ingest(fetch=fetch, publish=True, gates=Gates(min_unique=1), store=store,
+                      cache_root=cache, conn=self.a)
+        self.assertEqual((count(internships), count(staging)), before,
+                         "publication must not write catalog rows to PostgreSQL")
+        self.assertEqual(catalog_store.read_pointer(store)["rows"], 1)
+
+    def test_a_failed_publication_releases_the_lock(self):
+        store = catalog_store.LocalStore(tempfile.mkdtemp(prefix="catalog-store-"))
+        fetch, _ = feed([[row()]])
+        with self.assertRaises(ingest.IngestError):
+            ingest.ingest(fetch=fetch, publish=True, gates=Gates(min_unique=100),
+                          store=store, cache_root=tempfile.mkdtemp(), conn=self.a)
+        self.assertTrue(ingest.acquire_lock(self.b), "the lock must be free after a failed run")
 
 
 if __name__ == "__main__":

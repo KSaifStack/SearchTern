@@ -66,10 +66,10 @@ def bench_payload(rows):
         gzip.compress(legacy_body, 6)
     legacy_gzip = (time.perf_counter() - t) / 3
 
-    import dataset_payload
+    import catalog_build
 
     t = time.perf_counter()
-    compact = dataset_payload._build_compact(rows)
+    compact = catalog_build._dataset_payload(rows)
     compact_build = time.perf_counter() - t
 
     out["legacy_raw_bytes"] = len(legacy_body)
@@ -94,24 +94,33 @@ def bench_payload(rows):
 
 
 def bench_cache(rows):
-    """Cost of answering a request from the precomputed snapshot."""
+    """Cost of answering a request from the published generation."""
     print("\n== serving ==")
-    import dataset_payload
-    import read_db
+    import tempfile
 
-    dataset_payload.reset()
-    with mock.patch.multiple(
-        read_db,
-        cache_stamp=lambda: 1.0,
-        recent_internships=lambda: rows,
-    ):
-        dataset_payload.compact_artifact()  # warm
+    import catalog
+    import catalog_build
+    import catalog_store
+
+    store = catalog_store.LocalStore(tempfile.mkdtemp(prefix="bench-store-"))
+    cache = tempfile.mkdtemp(prefix="bench-cache-")
+    artifacts, meta = catalog_build.build(rows)
+    catalog_store.publish(store, "bench", artifacts, meta)
+    snapshot = catalog.activate(store, cache)
+    try:
+        snapshot.dataset()  # warm: decompressed once per generation
         t = time.perf_counter()
         for _ in range(200):
-            dataset_payload.compact_artifact()
+            snapshot.dataset()
         warm = (time.perf_counter() - t) / 200
-    print(f"  cached artifact lookup      {_ms(warm):>12.2f} ms")
-    return {"artifact_lookup_ms": _ms(warm)}
+        t = time.perf_counter()
+        snapshot.count()
+        count = time.perf_counter() - t
+    finally:
+        snapshot.close()
+    print(f"  cached /dataset lookup      {_ms(warm):>12.2f} ms")
+    print(f"  SELECT count(*)             {_ms(count):>12.2f} ms")
+    return {"artifact_lookup_ms": _ms(warm), "count_ms": _ms(count)}
 
 
 def bench_pagination(dsn, limit=60):
@@ -278,13 +287,15 @@ def main():
     if "test" not in dbname and not args.i_own_this_db:
         sys.exit(f"refusing to benchmark against {dbname!r}: name it *test* or pass --i-own-this-db")
 
-    import read_db
+    import catalog_repo
 
+    repository = catalog_repo.repo()
     t = time.perf_counter()
-    rows = read_db.recent_internships()
+    loaded = repository.load()
+    rows = repository.recent() if loaded else []
     cold = time.perf_counter() - t
     if not rows:
-        sys.exit("no listings in this database; publish a feed first (see docs/ingestion.md)")
+        sys.exit("no catalog generation is published; run the ingester first (docs/ingestion.md)")
 
     print(f"db {dbname}: {len(rows):,} listings, cold cache fill {_ms(cold)} ms")
     payload, legacy_body, compact_body = bench_payload(rows)
