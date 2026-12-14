@@ -19,6 +19,8 @@ import requests
 from pathlib import Path
 from urllib.parse import quote_plus, quote
 
+import feed_source
+
 sys.path.insert(0, str(Path(__file__).parent))
 import scraper
 import ingest
@@ -174,7 +176,10 @@ def run_ingest() -> dict:
     """
     if SERVE_ONLY:
         raise ingest.IngestError("catalog role is serve: this process must not publish")
-    return ingest.ingest(publish=True)
+    # Same source selection the publisher CLI uses. Without this the web process
+    # always read the public release feed, so SEARCHTERN_FEED_SOURCE=private
+    # changed nothing about what production ingested.
+    return ingest.ingest(publish=True, source=feed_source.open_source())
 
 def refresh_after_publication() -> None:
     """Swap this worker to the generation that was just published.
