@@ -87,3 +87,70 @@ passed. No other consumer of `/v1/feed/*` exists in any repository on this machi
 Not started. Intended checks: ingestion refreshes on schedule, the served generation stays
 `complete`, freshness stays inside `MAX_AGE_HOURS=30`, no auth or download failures, no duplicate
 or missing rows versus the release-feed baseline. This runbook claims no observation happened.
+
+
+## What happened on 2026-12-14 (attempted cutover, then rollback)
+
+Railway access was obtained (CLI 5.81.1, browserless login) and the deployment was inspected.
+
+Concrete facts:
+
+- Workspace `Kareem's Projects`; production project **pleasing-peace**
+  (`b75e35ed-615a-477c-8612-6f27aa7f27e2`), service **SearchTern**, source
+  `KSaifStack/SearchTern` branch **main**, port 8080, custom domains `api.searchtern.net` and
+  `api.searchtern.ksaif.dev`. A sibling project `amused-clarity` also holds a SearchTern service
+  that is not the public one.
+- Production was running commit `bd276424` (deployed 2026-12-13T15:02Z). `main` head is
+  `de746fd` (#111, byte-reproducible generation artifacts), which the service had never deployed.
+- `backend/feed_source.py` (the private provider, `d1dd8bb`) existed only on `dev`. The three feed
+  commits cherry-picked cleanly onto `main`, and the backend suite passed locally against
+  Postgres 16 (387 tests, 1 skipped), so they shipped as PR #112 → `dd0df3a`.
+
+That deploy **crashed**, and the site was down for about four minutes:
+
+```
+catalog_store.CatalogConfigError: CATALOG_STORE is not set. It is required: use 'r2' to serve or
+publish from object storage, or 'local' for an explicit local checkout.
+```
+
+`_require_store_kind` (introduced in `de746fd`) demands `CATALOG_STORE`, and `CATALOG_STORE=r2`
+additionally demands `R2_BUCKET`, `R2_ENDPOINT`, `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY`.
+None of those exist in the service's variables (it has only `API_KEY`, `DATABASE_URL`,
+`SCRAPER_MAX_AGE_DAYS`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`). So `main` has been
+undeployable since #111 — production was simply pinned to an older commit, and the private-feed
+merge only made the gap visible.
+
+Restored with `railway redeploy --commit bd276424c6e9cb72f422f14bca928c9177a928f6 --yes`
+(deployment SUCCESS 2026-12-14T19:42Z, `/health` 200). No `railway rollback` subcommand exists;
+`redeploy --commit <sha>` is the rollback. Production serves the public release feed again.
+
+### Current state after the attempt
+
+- Site up on `bd27642`, data still last published **2026-12-13T09:03Z**: `status: stale`,
+  `data_age_hours` > 35, `last_row_count` 80,501, `last_attempt` 09:00Z. Ingestion has not attempted
+  a run since the 12-13 deploy — that is a separate open problem, not caused by this work.
+- `main` contains #111 plus the private-feed commits and cannot boot without the R2 variables. Any
+  push to `main` will redeploy it and take the site down again.
+- The private-feed cutover is therefore **blocked on R2 object-storage configuration**, not on
+  Railway access, and no credential for it exists on the workstation (no `rclone.conf`, no
+  `~/.aws`, no r2 CLI config; the repository holds R2 values only as templates and GitHub secrets,
+  which are write-only).
+
+### Next attempt, in order
+
+1. Create an R2 API token scoped to the catalog bucket and add `CATALOG_STORE=r2`,
+   `R2_BUCKET`, `R2_ENDPOINT`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` (optional `R2_PREFIX`) to
+   the `SearchTern` service on **pleasing-peace**.
+2. Redeploy `main` and confirm `/health` is 200 with a catalog, before touching the feed variables.
+3. Only then add `SEARCHTERN_FEED_SOURCE=private`, `SEARCHTERN_PRIVATE_FEED_URL` and
+   `SEARCHTERN_PRIVATE_FEED_TOKEN`, redeploy, and verify the ingest report names
+   `gen1-b351757b…` with 133,203 rows / 7 shards.
+4. Watch for 24–48 h before promoting the rotated token. Rollback stays: remove
+   `SEARCHTERN_FEED_SOURCE` and redeploy.
+
+### CI note
+
+`Backend (unit tests)` fails the job when any test skips ("database tests skipped although a test
+database is configured"). `test_private_api_e2e` skips with "local private API harness not
+configured", so the job goes red even though the suite reports `OK (skipped=1)` — 387 tests still
+pass. The guard is broader than its message implies.
