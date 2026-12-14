@@ -8,9 +8,45 @@ Measured 2026-12-14 (UTC).
 
 | Repository | Default branch | Head | Notes |
 | --- | --- | --- | --- |
-| `KSaifStack/SearchTern` | `main` | `a1da4ad` | `dev` integrated (PR #114), status docs (PR #115, #116), readiness banner. Branch protection kept; no force-push. |
-| `KSaifStack/SearchTern-Listings` | `main` | `fe8a418` | Public-eligibility boundary (PR #1) and the consumer-side baseline note in the feed contract. |
-| `KSaifStack/searchtern-api` | `main` | `49aa427` | Scheduler and fingerprint work (PR #1–#3), then the independent baseline (PR #4). |
+| `KSaifStack/SearchTern` | `main` | `a7f2622` | `dev` integrated (PR #114), status docs (PR #115–#118), root `README.md` added (PR #118). Branch protection kept; no force-push. |
+| `KSaifStack/SearchTern-Listings` | `main` | `e8c9837` | Public-eligibility boundary (PR #1), then the publication outage fix (PR #2–#4). Generated commits continue on top. |
+| `KSaifStack/searchtern-api` | `main` | `7ea13df` | Scheduler and fingerprint work (PR #1–#3), independent baseline (PR #4), hourly collection (PR #5). |
+
+## Publication outage and recovery (2026-12-14)
+
+From **2026-12-13T19:06Z** until **2026-12-14T23:04Z** nothing published. Every
+tier workflow failed at `Upload changed release assets` with
+`<asset>: missing from the release after upload`, and because that step precedes
+`Commit and push updates`, no `Update job listings` commit landed: the README,
+the country pages and `manifest.json` stayed at the 2026-12-13 generation while
+collection itself kept succeeding. The `priority` lane stayed green because it
+has no upload step, so the workflow list never showed a total outage.
+
+Three separate defects were needed to publish again:
+
+| Defect | Effect | Fix |
+| --- | --- | --- |
+| `gh release upload --clobber` on content-addressed names | Four tiers writing one release deleted each other's assets; the loser saw them as missing. Reproduced on a draft release (`HTTP 404` in the loser). | Never clobber a content-addressed name; treat `already_exists` as success. |
+| One immediate read after upload | The asset list is eventually consistent, so a just-written asset read as absent. | Re-read with backoff (2 s, 5 s, 15 s). |
+| `run: ... \` folding in YAML | Folded to `\ candidate`; argparse got the single word `" candidate"` and every tier died at `Record publication candidate`. | Single-line command. |
+| Blanket removal of `--clobber` | The manifests are the pointer and must be replaced, so `manifest.json` could not advance. | Clobber only `feed-manifest.json` and `manifest.json`. |
+
+Verified end to end: run `49413685507` completed **success**, both pointers
+written at **2026-12-14T23:04Z**, `manifest.json` `generated_at
+2026-12-14T23:02:24Z` with 8 shards, and `d2c93d1 Update job listings [skip ci]`
+committed README, countries and caches. The README now reports the real count
+(**18,277**, previously a hardcoded 18,250), links `SearchTern-Listings` instead
+of the retired `jobscraper` repository, and country pages link back correctly.
+
+## Hourly operation (2026-12-14)
+
+`collect` and `publish-listings` were `disabled_manually` and had **zero runs
+ever**, so the API had never updated itself; production re-ingested one
+immutable generation hourly and reported `data_age_hours` from ingest time
+while `feed_generated_at` aged separately. Both are enabled now, and `collect`
+runs hourly (`15 * * * *`) instead of six-hourly — due-ness is decided per source
+from D1 `sources.last_success_at`, so the shorter trigger spends no extra rate
+budget.
 
 `SearchTern` before/after: `bfd162f` → `3311d8b` (`dev` `ca0e234` merged in). The
 merge was conflict-free (`git merge-tree --write-tree` exit 0). Main-only work
