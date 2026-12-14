@@ -27,6 +27,7 @@ os.environ.setdefault("DATABASE_URL", "postgresql://postgres@127.0.0.1:1/nope")
 import psycopg2
 
 import api
+import feed_source
 import ingest
 from ingest import Gates
 from test_ingest import feed, row
@@ -43,6 +44,38 @@ def fake_repo(rows):
 
 def one_row_feed():
     return feed([[row(), row(role="Backend Engineer Intern", link="https://boards.greenhouse.io/acme/2")]])
+
+
+class SourceSelectionTests(unittest.TestCase):
+    """The web process must ingest the feed the selector names.
+
+    ``SEARCHTERN_FEED_SOURCE=private`` reaches production only through this
+    call: ``run_ingest`` used to call ``ingest.ingest(publish=True)`` without a
+    source, so the deployment read the public release feed whatever the
+    selector said and a private cutover changed nothing.
+    """
+
+    def test_run_ingest_forwards_the_configured_source(self):
+        provider = mock.Mock()
+        with mock.patch.object(api, "SERVE_ONLY", False), \
+                mock.patch.object(api.feed_source, "open_source",
+                                  return_value=provider) as opened, \
+                mock.patch.object(api.ingest, "ingest",
+                                  return_value={"status": "published"}) as run:
+            report = api.run_ingest()
+        opened.assert_called_once_with()
+        self.assertIs(run.call_args.kwargs["source"], provider)
+        self.assertTrue(run.call_args.kwargs["publish"])
+        self.assertEqual(report["status"], "published")
+
+    def test_serve_role_never_opens_a_source(self):
+        with mock.patch.object(api, "SERVE_ONLY", True), \
+                mock.patch.object(api.feed_source, "open_source") as opened, \
+                mock.patch.object(api.ingest, "ingest") as run:
+            with self.assertRaises(ingest.IngestError):
+                api.run_ingest()
+        opened.assert_not_called()
+        run.assert_not_called()
 
 
 class ServeRoleTests(unittest.TestCase):
@@ -87,7 +120,9 @@ class SchedulerWiringTests(unittest.TestCase):
             api.ingest, "ingest", return_value={"status": "published", "published": 1234, "generation": "gen-7"}
         ) as run, mock.patch.object(api, "refresh_after_publication") as invalidate:
             api.scheduled_ingest()
-        run.assert_called_once_with(publish=True)
+        run.assert_called_once()
+        self.assertTrue(run.call_args.kwargs["publish"])
+        self.assertIsNotNone(run.call_args.kwargs.get("source"))
         invalidate.assert_called_once()
 
     def test_registered_job_is_the_ingest_job_and_does_not_duplicate(self):
@@ -146,7 +181,9 @@ class ManualUpdateTests(unittest.TestCase):
             res = self.client.post("/update", headers=self.headers)
         self.assertEqual(res.status_code, 200)
         self.assertEqual(res.json(), {"result": [{"id": 1}]})
-        run.assert_called_once_with(publish=True)
+        run.assert_called_once()
+        self.assertTrue(run.call_args.kwargs["publish"])
+        self.assertIsNotNone(run.call_args.kwargs.get("source"))
         invalidate.assert_called_once()
 
     def test_unchanged_feed_still_answers_with_the_current_listings(self):
