@@ -17,6 +17,8 @@ import io
 import json
 import re
 import time
+from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 
 MANIFEST_URL = (
     "https://github.com/KSaifStack/SearchTern-Listings/releases/download/feed-latest/manifest.json"
@@ -27,9 +29,16 @@ DEFAULT_TIMEOUT = 120
 DEFAULT_ATTEMPTS = 3
 DEFAULT_BACKOFF = 1.5
 MAX_BACKOFF = 20.0
+# A Retry-After header is honoured, but never unboundedly: a publisher cannot
+# ask us to sleep for hours inside a scheduled ingestion.
+RETRY_AFTER_DEFAULT = 5.0
+MAX_RETRY_AFTER = 60.0
 
 _SHA16_RE = re.compile(r"^[0-9a-f]{16}$")
 JOB_TYPES = ("internship", "newgrad")
+# A publisher's clock can be slightly ahead of ours; more than this is not
+# skew, it is a corrupt or fabricated generation timestamp.
+MAX_CLOCK_SKEW = timedelta(hours=1)
 # 4xx means the request or the release layout is wrong, so retrying the same
 # URL only delays the failure. Timeouts and rate limits are still transient.
 _RETRYABLE_4XX = ("408", "429")
@@ -47,6 +56,47 @@ class FeedError(Exception):
     """The published feed is missing, malformed, or failed validation."""
 
 
+class RateLimited(FeedError):
+    """A 429 from the feed host, carrying the wait it asked for (if any).
+
+    Its own type so the retry loop can honour ``Retry-After`` instead of
+    applying its own backoff, while every caller that already handles
+    ``FeedError`` keeps working unchanged.
+    """
+
+    def __init__(self, message: str, retry_after: float | None = None):
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
+def parse_retry_after(value, now: datetime | None = None) -> float | None:
+    """Seconds to wait, from a Retry-After header in either permitted form.
+
+    RFC 9110 allows delta-seconds or an HTTP-date; both appear in the wild.
+    Junk, a missing header, or a date in the past all yield ``None``/``0``, and
+    every result is capped by ``MAX_RETRY_AFTER``.
+    """
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        return max(0.0, min(float(text), MAX_RETRY_AFTER))
+    except ValueError:
+        pass
+    try:
+        when = parsedate_to_datetime(text)
+    except (TypeError, ValueError):
+        return None
+    if when is None:
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    reference = now or datetime.now(timezone.utc)
+    return max(0.0, min((when - reference).total_seconds(), MAX_RETRY_AFTER))
+
+
 # ── transport ────────────────────────────────────────────────────────────────
 
 
@@ -55,6 +105,10 @@ def http_get(url: str, timeout: int = DEFAULT_TIMEOUT) -> bytes:
     import requests  # imported here so importing this module needs no network stack
 
     response = requests.get(url, timeout=timeout, headers={"Accept-Encoding": "identity"})
+    if response.status_code == 429:
+        raise RateLimited(
+            f"HTTP 429 for {url}", parse_retry_after(response.headers.get("Retry-After"))
+        )
     if response.status_code != 200:
         raise FeedError(f"HTTP {response.status_code} for {url}")
     check_body_length(response.content, response.headers, url)
@@ -85,29 +139,64 @@ def download(
     attempts: int = DEFAULT_ATTEMPTS,
     backoff: float = DEFAULT_BACKOFF,
     sleep=time.sleep,
+    transient_not_found: bool = False,
 ) -> bytes:
     """Fetch ``url``, retrying transient failures with capped exponential backoff.
 
-    A 404 is not transient: it means the publisher changed the release layout,
-    and retrying only delays the failure. Everything else is retried, then
-    raised, so a partial feed never looks like a complete one.
+    A 404 is normally permanent: it means the publisher changed the release
+    layout, and retrying only delays the failure. The one exception is the
+    manifest pointer, which is replaced in place during promotion. GitHub's
+    asset replacement deletes the old asset before uploading the new one, so a
+    reader can observe a brief 404 that is actually a publication in progress.
+    ``transient_not_found=True`` retries that case; a shard 404 still fails
+    immediately, because a missing shard is a real contract break.
     """
     last_error: Exception | None = None
     for attempt in range(1, attempts + 1):
+        wait: float | None = None
         try:
             return fetch(url)
+        except RateLimited as exc:
+            # Honour the publisher's requested delay; this is not a broken
+            # request, it is a throttled one.
+            last_error = exc
+            wait = exc.retry_after
         except FeedError as exc:
             last_error = exc
-            if _is_permanent(exc):
+            if _is_permanent(exc) and not (transient_not_found and "HTTP 404" in str(exc)):
                 raise
         except Exception as exc:  # timeouts, connection resets, TLS errors
             last_error = exc
         if attempt < attempts:
-            sleep(min(backoff ** attempt, MAX_BACKOFF))
+            delay = wait if wait is not None else backoff ** attempt
+            sleep(min(delay, MAX_RETRY_AFTER))
     raise FeedError(f"giving up on {url} after {attempts} attempts: {last_error}")
 
 
 # ── manifest ─────────────────────────────────────────────────────────────────
+
+
+def parse_generated_at(value, now: datetime | None = None) -> datetime:
+    """Validate the generation timestamp before any shard is downloaded.
+
+    ``generated_at`` is the only way to tell a fresh feed from a re-uploaded
+    old one. A missing, unparseable, or future timestamp means the publisher's
+    contract is broken, so the feed is rejected here instead of being measured
+    against the wrong age later.
+    """
+    if not isinstance(value, str) or not value.strip():
+        raise FeedError("manifest has no generated_at")
+    text = value.strip().replace("Z", "+00:00")
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError as exc:
+        raise FeedError(f"manifest generated_at is not ISO-8601: {value!r}") from exc
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    now = now or datetime.now(timezone.utc)
+    if parsed > now + MAX_CLOCK_SKEW:
+        raise FeedError(f"manifest generated_at {value} is in the future")
+    return parsed
 
 
 def parse_manifest(payload: bytes | str | dict) -> dict:
@@ -125,6 +214,9 @@ def parse_manifest(payload: bytes | str | dict) -> dict:
             raise FeedError(f"manifest is not valid JSON: {exc}") from exc
     if not isinstance(payload, dict):
         raise FeedError("manifest is not an object")
+
+    generated_at = payload.get("generated_at")
+    parse_generated_at(generated_at)
 
     rows = payload.get("rows")
     if not isinstance(rows, int) or rows <= 0:
@@ -147,18 +239,30 @@ def parse_manifest(payload: bytes | str | dict) -> dict:
         digest = str(item.get("sha256_16", "")).lower()
         if not _SHA16_RE.match(digest):
             raise FeedError(f"shard {path} has no usable sha256_16 ({digest!r})")
-        shards.append({
+        entry = {
             "path": path,
             "rows": part_rows,
             "bytes": item.get("bytes"),
             "sha256_16": digest,
-        })
+        }
+        # Additive private-contract field: a full digest over the inflated
+        # payload. Public manifests do not carry it, and its absence changes
+        # nothing for them.
+        full = item.get("sha256")
+        if full is not None:
+            full = str(full).lower()
+            if not re.match(r"^[0-9a-f]{64}$", full):
+                raise FeedError(f"shard {path} has an invalid full sha256 ({full!r})")
+            if full[:16] != digest:
+                raise FeedError(f"shard {path} sha256 does not match its sha256_16")
+            entry["sha256"] = full
+        shards.append(entry)
 
     declared = sum(shard["rows"] for shard in shards)
     if declared != rows:
         raise FeedError(f"manifest rows={rows} but shards sum to {declared}")
 
-    return {"generated_at": payload.get("generated_at"), "rows": rows, "shards": shards}
+    return {"generated_at": generated_at, "rows": rows, "shards": shards}
 
 
 def shard_url(path: str, base: str = RELEASE_BASE_URL) -> str:
@@ -181,9 +285,15 @@ def verify_shard(raw: bytes, content: bytes, shard: dict) -> None:
     The publisher hashes the *uncompressed* payload (``sha256_16``) but records
     the *compressed* size (``bytes``), so both checks use different inputs.
     """
-    digest = hashlib.sha256(content).hexdigest()[:16]
+    full = hashlib.sha256(content).hexdigest()
+    digest = full[:16]
     if digest != shard["sha256_16"]:
         raise FeedError(f"shard {shard['path']} checksum {digest} != {shard['sha256_16']}")
+    declared_full = shard.get("sha256")
+    if declared_full and full != declared_full:
+        raise FeedError(
+            f"shard {shard['path']} full checksum {full} != {declared_full}"
+        )
     declared = shard.get("bytes")
     if isinstance(declared, int) and declared and len(raw) != declared:
         raise FeedError(f"shard {shard['path']} is {len(raw)} compressed bytes, manifest says {declared}")
@@ -263,17 +373,32 @@ def iter_batches(
     manifest_url: str = MANIFEST_URL,
     attempts: int = DEFAULT_ATTEMPTS,
     limit_shards: int | None = None,
+    sleep=time.sleep,
+    source=None,
 ):
     """Yield one validated batch per shard as it is downloaded.
 
     Ingestion should consume this rather than ``load_jobs`` so only one shard's
     rows are in memory at a time, and so a database write can commit per batch.
+
+    ``source`` is an optional provider (``feed_source.PublicSource`` or
+    ``PrivateSource``). Supplying one changes only where the bytes come from:
+    the same manifest validation, shard verification and row checks run for
+    both, so a private generation cannot skip a gate.
     """
-    manifest = parse_manifest(download(manifest_url, fetch=fetch, attempts=attempts))
+    if source is not None:
+        manifest = parse_manifest(source.manifest())
+    else:
+        manifest = parse_manifest(download(manifest_url, fetch=fetch, attempts=attempts,
+                                           sleep=sleep, transient_not_found=True))
     shards = manifest["shards"][:limit_shards] if limit_shards else manifest["shards"]
 
     for shard in shards:
-        raw = download(shard_url(shard["path"]), fetch=fetch, attempts=attempts)
+        if source is not None:
+            raw = source.shard(shard)
+        else:
+            raw = download(shard_url(shard["path"]), fetch=fetch, attempts=attempts,
+                           sleep=sleep)
         content = decompress_shard(raw, shard["path"])
         verify_shard(raw, content, shard)
         jobs, rejected, reasons = [], 0, {}
@@ -304,6 +429,8 @@ def load_jobs(
     manifest_url: str = MANIFEST_URL,
     attempts: int = DEFAULT_ATTEMPTS,
     limit_shards: int | None = None,
+    sleep=time.sleep,
+    source=None,
 ) -> dict:
     """Download and validate the whole feed into memory.
 
@@ -317,7 +444,8 @@ def load_jobs(
     jobs, rejected, reasons, counts = [], 0, {}, {}
     manifest = None
     for batch in iter_batches(
-        fetch=fetch, manifest_url=manifest_url, attempts=attempts, limit_shards=limit_shards
+        fetch=fetch, manifest_url=manifest_url, attempts=attempts, limit_shards=limit_shards,
+        sleep=sleep, source=source,
     ):
         manifest = batch["manifest"]
         jobs.extend(batch["jobs"])
@@ -326,7 +454,11 @@ def load_jobs(
             reasons[reason] = reasons.get(reason, 0) + count
         counts[batch["shard"]] = batch["rows"]
     if manifest is None:
-        manifest = parse_manifest(download(manifest_url, fetch=fetch, attempts=attempts))
+        if source is not None:
+            manifest = parse_manifest(source.manifest())
+        else:
+            manifest = parse_manifest(download(manifest_url, fetch=fetch, attempts=attempts,
+                                               sleep=sleep, transient_not_found=True))
     return {
         "manifest": manifest,
         "jobs": jobs,

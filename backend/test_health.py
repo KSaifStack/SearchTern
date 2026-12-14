@@ -132,6 +132,52 @@ class PipelineHealthTests(unittest.TestCase):
         self.assertEqual(result["status"], "degraded")
         self.assertFalse(result["catalog_loaded"])
 
+    def publish_feed(self, published_hours, feed_hours, generation="gen-feed"):
+        catalog_fixtures.publish(
+            ROWS, store=self.store, cache_dir=self.cache, generation=generation,
+            meta={"published_at": iso(published_hours),
+                  "source_generated_at": iso(feed_hours)},
+        )
+        self.repository.refresh()
+
+    def test_fresh_feed_is_reported_as_fresh(self):
+        self.publish_feed(published_hours=1, feed_hours=2)
+        result = self.health()
+        self.assertEqual(result["feed_state"], "fresh")
+        self.assertFalse(result["upstream_stale"])
+        self.assertAlmostEqual(result["feed_age_hours"], 2.0, delta=0.2)
+        self.assertEqual(result["status"], "healthy")
+
+    def test_stale_upstream_feed_is_visible_even_when_the_catalog_is_fresh(self):
+        # The publisher rebuilt the catalog from a manifest that is a day old.
+        # Catalog age is 1h, feed age is 30h: the feed is what is stale.
+        self.publish_feed(published_hours=1, feed_hours=30)
+        result = self.health()
+        self.assertEqual(result["feed_state"], "stale")
+        self.assertTrue(result["upstream_stale"])
+        self.assertAlmostEqual(result["data_age_hours"], 1.0, delta=0.2)
+        self.assertAlmostEqual(result["feed_age_hours"], 30.0, delta=0.2)
+        self.assertEqual(result["status"], "degraded")
+
+    def test_missing_feed_timestamp_is_unknown_not_fresh(self):
+        self.publish_at(1, generation="gen-no-feed-time")
+        result = self.health()
+        self.assertEqual(result["feed_state"], "unknown")
+        self.assertIsNone(result["upstream_stale"])
+
+    def test_publisher_and_serving_freshness_are_separate_fields(self):
+        self.publish_feed(published_hours=1, feed_hours=1)
+        self.status(last_attempt_status="published", last_attempt_at=iso(0),
+                    last_success_at=iso(0))
+        result = self.health()
+        self.assertAlmostEqual(result["publisher_age_hours"], 0.0, delta=0.2)
+        self.assertAlmostEqual(result["serving_age_hours"], 1.0, delta=0.2)
+        self.assertEqual(result["serving_generation"], result["catalog_generation"])
+
+    def test_contention_is_reported(self):
+        self.status(last_contention_at=iso(0))
+        self.assertIsNotNone(self.health()["last_contention_at"])
+
 
 if __name__ == "__main__":
     unittest.main()

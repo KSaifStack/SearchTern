@@ -175,10 +175,18 @@ class WriteAmplificationTests(unittest.TestCase):
 
 
 class SearchTernFeedTests(unittest.TestCase):
-    def test_feed_uses_full_listings_copy_and_keeps_category(self):
-        # The full listings copy carries the per-listing group/category the app
-        # shows; the CS-filtered pages/listings.json does not.
-        self.assertTrue(scraper.SEARCHTERN_LISTINGS_URL.endswith("/pages/searchtern.json"))
+    def test_the_stale_pages_source_is_retired(self):
+        # pages/searchtern.json stopped updating on 2026-11-17. Keeping it in
+        # ALL_SOURCES made a month-old static file a fallback listing source.
+        self.assertFalse(hasattr(scraper, "SEARCHTERN_LISTINGS_URL"))
+        self.assertFalse(any(
+            str(source.get("url", "")).endswith("/pages/searchtern.json")
+            for source in scraper.ALL_SOURCES
+        ))
+
+    def test_feed_parser_still_keeps_category_for_explicit_backfills(self):
+        # The parser remains for historical/backfill runs that pass a URL.
+        url = "https://example.test/pages/searchtern.json"
 
         class FakeResponse:
             status_code = 200
@@ -196,7 +204,7 @@ class SearchTernFeedTests(unittest.TestCase):
                 }]
 
         with patch.object(scraper.requests, "get", return_value=FakeResponse()):
-            jobs = scraper.scrape_searchtern_listings(scraper.SEARCHTERN_LISTINGS_URL)
+            jobs = scraper.scrape_searchtern_listings(url)
 
         self.assertEqual(len(jobs), 1)
         self.assertEqual(jobs[0]["category"], "Business/Analytics")
@@ -235,7 +243,8 @@ class SearchTernFeedTests(unittest.TestCase):
                 ]
 
         with patch.object(scraper.requests, "get", return_value=FakeResponse()):
-            jobs = scraper.scrape_searchtern_listings(scraper.SEARCHTERN_LISTINGS_URL)
+            jobs = scraper.scrape_searchtern_listings(
+                "https://example.test/pages/searchtern.json")
 
         self.assertEqual([job["company"] for job in jobs], ["Tufamerica Inc", "3M"])
 

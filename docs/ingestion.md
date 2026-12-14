@@ -11,6 +11,10 @@ which publishes an immutable catalog generation. See
 
 `https://github.com/KSaifStack/SearchTern-Listings/releases/download/feed-latest/`
 
+The versioned producer contract is `SearchTern-Listings/docs/feed-contract.md`.
+The public release is the default source; the opt-in private API provider and
+its fail-closed configuration are described in `docs/private-feed-api.md`.
+
 - `manifest.json` — `{rows, generated_at, shards: [{path, rows, bytes, sha256_16}]}`
 - `searchtern-0000N.json.gz` — gzip-compressed newline-delimited JSON, one
   object per line. Assets are flat; manifest paths keep a `shards/` prefix.

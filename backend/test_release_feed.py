@@ -126,6 +126,58 @@ class DownloadTests(unittest.TestCase):
             release_feed.download("u", fetch=missing, sleep=lambda s: None)
         self.assertEqual(calls["n"], 1)
 
+    def test_manifest_pointer_404_is_retried_as_in_progress(self):
+        """GitHub replaces a release asset by deleting it first.
+
+        A reader can hit the brief window where the pointer is absent; that is a
+        publication in progress, not a broken layout, so it must be retried.
+        """
+        calls = {"n": 0}
+
+        def promoting(url):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise release_feed.FeedError(f"HTTP 404 for {url}")
+            return b"ok"
+
+        slept = []
+        result = release_feed.download("m", fetch=promoting, sleep=slept.append,
+                                       transient_not_found=True)
+        self.assertEqual(result, b"ok")
+        self.assertEqual(calls["n"], 2)
+        self.assertEqual(len(slept), 1)
+
+    def test_iter_batches_survives_a_manifest_pointer_404(self):
+        data, shard = make_shard([row()])
+        manifest = json.dumps(feed_payload([shard])).encode()
+        seen_manifest = {"n": 0}
+
+        def fetch(url):
+            if url.endswith("manifest.json"):
+                seen_manifest["n"] += 1
+                if seen_manifest["n"] == 1:
+                    raise release_feed.FeedError(f"HTTP 404 for {url}")
+                return manifest
+            return data
+
+        batches = list(release_feed.iter_batches(fetch=fetch, sleep=lambda s: None))
+        self.assertEqual(len(batches), 1)
+        self.assertEqual(len(batches[0]["jobs"]), 1)
+        self.assertEqual(seen_manifest["n"], 2)
+
+    def test_a_shard_404_is_still_permanent(self):
+        data, shard = make_shard([row()])
+        manifest = json.dumps(feed_payload([shard])).encode()
+
+        def fetch(url):
+            if url.endswith("manifest.json"):
+                return manifest
+            raise release_feed.FeedError(f"HTTP 404 for {url}")
+
+        with self.assertRaises(release_feed.FeedError) as caught:
+            list(release_feed.iter_batches(fetch=fetch, sleep=lambda s: None))
+        self.assertIn("404", str(caught.exception))
+
     def test_forbidden_is_permanent(self):
         calls = {"n": 0}
 
@@ -192,6 +244,7 @@ class LoadJobsTests(unittest.TestCase):
     def test_short_shard_is_treated_as_a_failure(self):
         data, shard = make_shard([row()])
         manifest = json.dumps({
+            "generated_at": "2026-12-12T15:47:03Z",
             "rows": 2,
             "shards": [dict(shard, rows=2)],
         }).encode()
@@ -262,6 +315,42 @@ class RowValidationTests(unittest.TestCase):
 
     def test_accepts_a_complete_row(self):
         self.assertEqual(release_feed.invalid_reason(release_feed.normalize_row(row())), "")
+
+
+class GeneratedAtTests(unittest.TestCase):
+    """The manifest timestamp is the only evidence a feed is fresh."""
+
+    def test_valid_timestamp_is_accepted(self):
+        _, shard = make_shard([row()])
+        manifest = release_feed.parse_manifest(feed_payload([shard]))
+        self.assertEqual(manifest["generated_at"], "2026-12-12T15:47:03Z")
+
+    def test_missing_timestamp_is_rejected(self):
+        _, shard = make_shard([row()])
+        payload = feed_payload([shard])
+        payload.pop("generated_at")
+        with self.assertRaises(release_feed.FeedError) as caught:
+            release_feed.parse_manifest(payload)
+        self.assertIn("generated_at", str(caught.exception))
+
+    def test_unparseable_timestamp_is_rejected(self):
+        with self.assertRaises(release_feed.FeedError):
+            release_feed.parse_generated_at("last tuesday")
+
+    def test_impossible_future_timestamp_is_rejected(self):
+        from datetime import datetime, timezone
+
+        now = datetime(2026, 12, 13, 12, 0, tzinfo=timezone.utc)
+        with self.assertRaises(release_feed.FeedError) as caught:
+            release_feed.parse_generated_at("2026-12-15T00:00:00Z", now=now)
+        self.assertIn("future", str(caught.exception))
+
+    def test_small_clock_skew_is_tolerated(self):
+        from datetime import datetime, timezone
+
+        now = datetime(2026, 12, 13, 12, 0, tzinfo=timezone.utc)
+        parsed = release_feed.parse_generated_at("2026-12-13T12:30:00Z", now=now)
+        self.assertEqual(parsed.tzinfo, timezone.utc)
 
 
 if __name__ == "__main__":

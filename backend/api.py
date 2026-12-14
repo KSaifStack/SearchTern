@@ -206,7 +206,10 @@ def scheduled_ingest():
         report = run_ingest()
     except ingest.IngestBusy:
         # Another worker, instance, or a manual /update already holds the lock.
-        logger.info("Scheduler: an ingestion run is already in progress; skipping")
+        # This used to be silent, so a schedule that never won the lock looked
+        # identical to one that never fired. Record it for /health.
+        logger.warning("Scheduler: an ingestion run is already in progress; contention recorded")
+        ingest.note_contention()
         return
     except Exception as e:
         # Never fall back to the legacy scraper: an unsafe feed must stay a
@@ -255,6 +258,16 @@ def register_jobs(publish: bool = True) -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # Fail fast on an unusable feed selection. This validates configuration only
+    # (it never contacts the provider), so a remote API outage cannot stop the
+    # API from booting and serving the catalog it already has.
+    import feed_source
+    try:
+        feed_source.validate_config()
+    except feed_source.SourceConfigError as exc:
+        logger.error("feed configuration is invalid: %s", exc)
+        raise
+
     # Jobs are registered only here, so imports and restarts cannot fire a
     # publication before the app is ready to serve the dataset it produces.
     register_jobs(publish=not SERVE_ONLY)
@@ -303,7 +316,7 @@ app.add_middleware(
     # The frontend runs on a different origin (Vercel → api.searchtern.net), and
     # ETag is not a CORS-safelisted response header. Without this, fetch() sees
     # no ETag and the conditional /dataset and /recent requests can never 304.
-    expose_headers=["ETag", "X-Dataset-Version", "X-Dataset-Count"],
+    expose_headers=["ETag", "X-Dataset-Version", "X-Dataset-Count", "X-Catalog-Generation"],
 )
 app.add_middleware(GZipMiddleware, minimum_size=1000)
 
@@ -337,9 +350,22 @@ def health():
         # for. Report the catalog as failed without echoing the driver error.
         logger.warning("health: catalog status unavailable", exc_info=True)
         pipeline = catalog_repo.unavailable_health()
+    # Provenance of the catalog that is actually being served, read from the
+    # publisher's status object (written on success, not on a failed attempt).
+    status = {}
+    try:
+        status = catalog_store.read_status(catalog_repo.repo().store) or {}
+    except Exception:  # noqa: BLE001 - health must answer during an incident
+        status = {}
     return {
         **pipeline,
         "service": "ok",
+        # Public summary: no generation id, no API URL, no token, no signed URL.
+        "feed": {
+            "source": status.get("last_feed_source"),
+            "generated_at": status.get("last_feed_generated_at"),
+            "ingested_at": status.get("last_success_at"),
+        },
         "next_scrape": str(next_run) if next_run else "unknown",
         # Kept for older clients; same value as last_success.
         "last_scrape": str(pipeline["last_success"]) if pipeline["last_success"] else "never",
@@ -402,6 +428,31 @@ def readyz():
 #SearchTern-Listings sources manifest; falls back to local source list).
 SOURCES_MANIFEST_URL = "https://raw.githubusercontent.com/KSaifStack/SearchTern-Listings/main/pages/sources.json"
 _sources_cache: dict = {}
+
+
+@app.get("/feed/provenance")
+def feed_provenance(verified=Depends(verify_key)):
+    """Authenticated diagnostics: which feed produced the served catalog.
+
+    Distinguishes the generation being served from the latest attempt: a failed
+    ingestion updates ``last_error`` but never these success fields, so an
+    operator never sees a half-ingested generation reported as live.
+    """
+    try:
+        repository = catalog_repo.repo()
+        status = catalog_store.read_status(repository.store) or {}
+        serving = repository.status()
+    except Exception:  # noqa: BLE001 - diagnostics must answer when the catalog is gone
+        status, serving = {}, {}
+    return {
+        "feed_source": status.get("last_feed_source") or "unknown",
+        "feed_generation_id": status.get("last_feed_generation"),
+        "feed_generated_at": status.get("last_feed_generated_at"),
+        "ingested_at": status.get("last_success_at"),
+        "manifest_id": status.get("last_manifest_id"),
+        "catalog_generation": serving.get("generation"),
+        "catalog_rows": serving.get("rows"),
+    }
 
 
 @app.get("/sources")
@@ -503,6 +554,7 @@ def dataset(request: Request, response: Response, v: str = ""):
         "Cache-Control": "public, max-age=300, s-maxage=3600, must-revalidate",
         "X-Dataset-Version": art["version"],
         "X-Dataset-Count": str(art["count"]),
+        "X-Catalog-Generation": art.get("generation") or "unknown",
         "Vary": "Accept-Encoding",
     }
     # Two validators: the standard If-None-Match, and ?v=<version> because the
@@ -530,8 +582,14 @@ def sitemap(request: Request):
 #Live listing count — powers the counter shown on job detail pages
 @app.get("/count")
 @limiter.limit("30/minute")
-def listing_count(request: Request):
-    return {"result": catalog_repo.repo().count()}
+def listing_count(request: Request, response: Response):
+    # The count and the generation come from one lease, so the number is always
+    # attributable to the generation /dataset is serving. The body stays the
+    # same shape older clients read.
+    count, generation = catalog_repo.repo().count_and_generation()
+    if generation:
+        response.headers["X-Catalog-Generation"] = generation
+    return {"result": count}
 
 #Resolve a job's current numeric id from its content fingerprint. Tracked jobs
 #store fingerprints (stable across rescrapes) but detail links need the live id.
