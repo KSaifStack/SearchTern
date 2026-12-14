@@ -8,9 +8,9 @@ Measured 2026-12-14 (UTC).
 
 | Repository | Default branch | Head | Notes |
 | --- | --- | --- | --- |
-| `KSaifStack/SearchTern` | `main` | `0c27e86` | `dev` integrated via PR #114; status document via PR #115. Branch protection kept; no force-push. |
-| `KSaifStack/SearchTern-Listings` | `main` | `1542b9c` | Content-addressed upload fix, generator links, and the public-eligibility boundary (PR #1). |
-| `KSaifStack/searchtern-api` | `main` | `f78583a` | Scheduler work (PR #1) and effective-input fingerprint (PR #2). |
+| `KSaifStack/SearchTern` | `main` | `a1da4ad` | `dev` integrated (PR #114), status docs (PR #115, #116), readiness banner. Branch protection kept; no force-push. |
+| `KSaifStack/SearchTern-Listings` | `main` | `fe8a418` | Public-eligibility boundary (PR #1) and the consumer-side baseline note in the feed contract. |
+| `KSaifStack/searchtern-api` | `main` | `49aa427` | Scheduler and fingerprint work (PR #1–#3), then the independent baseline (PR #4). |
 
 `SearchTern` before/after: `bfd162f` → `3311d8b` (`dev` `ca0e234` merged in). The
 merge was conflict-free (`git merge-tree --write-tree` exit 0). Main-only work
@@ -80,6 +80,60 @@ Nothing was shrunk or deleted to force a number.
   baseline, Samsara 15 in scope with 9 private-exclusive. Additivity gate stays
   at ≥10 private-exclusive postings over 7 rolling days.
 
+## Independent baseline (2026-12-14, second pass)
+
+`searchtern-api` read its public baseline straight out of this release
+(`discoverRelease` → `manifest_url` → shards), so the release asset was the API's
+source of truth. That is the blocker that stopped any shrink of the public
+artifacts: shrinking would have shrunk the API catalog.
+
+The baseline is now captured into the API's **own object store**
+(`baseline/<baseline_id>/…` plus a `current.json` pointer) and published from
+there. The release is a capture input, not a runtime dependency.
+
+| Check | Result |
+| --- | --- |
+| Direct import of the release | 145,917 manifest rows → 135,590 accepted, 10,327 rejected |
+| Captured baseline | `base1-d3a0e3e6…`, 135,590 rows, 7 shards, 138,415,601 bytes |
+| Independent verification | `ok: true`, `problems: []`, 135,590 rows, 7 shards |
+| Coverage vs direct import | 135,581 identities each side; **0 rows only in the import, 0 rows only in the baseline**; identical identity digest |
+| Anti-shrink | `high_water_rows` 135,590; a capture below 95% of it is refused unless explicitly allowed |
+| Re-capture of identical rows | same `baseline_id`, 0 shards written |
+
+The point for this repository: the public release can now be resized on its own
+merits. A smaller release would be **refused** by the capture guard rather than
+silently adopted, so the decision stays explicit and reversible.
+
+## Privacy audit and bundle scan (2026-12-14, second pass)
+
+The public-eligibility boundary is unchanged and still fail-closed. New this pass:
+the built frontend bundle was scanned. `SearchTern/frontend/dist` (13 MB, a real
+build) contains no `sk-`/`ghp_`/JWT/`SUPABASE_`/`service_role` strings, no private
+feed token, and no `provenance` field. The only private host in the bundle is
+`api.searchtern.net` in the internships client — the intended authenticated
+surface — plus `127.0.0.1:8000` / `localhost:8000` dev fallbacks. Publication paths
+re-audited: `publish_generation` writes public snapshots only, `feed_manifest`
+the public feed only, the release uploader public assets only. No private→public
+path was found.
+
+## Release uploader exercised (2026-12-14, second pass)
+
+Unit tests are not an end-to-end exercise, so the uploader was driven against a
+controlled **draft** release (`uploader-canary-20261214`, deleted afterwards;
+nothing reads a draft, and `discoverRelease` refuses drafts by design).
+
+Real `gh` upload and download, real Releases API digests: 5 content-addressed
+assets plus 2 manifests uploaded; every uploaded asset read back with a matching
+digest and size; 3 shards all reconciling under both digests (asset digest over
+the compressed object, `sha256_16` over the inflated payload); promotion writing
+`feed-manifest.json` then `manifest.json`; an incomplete asset set refused with
+the pointer byte-identical before and after; successful recovery; a second
+identical upload writing nothing. The draft was deleted and the release list is
+back to `feed-latest` only.
+
+Still true: `feed-latest` itself has not been republished, so the fix is proven
+by exercise, not yet by a real public generation.
+
 ## Privacy boundary (2026-12-14)
 
 `Listings/api_showcase.py` rendered README and country pages from the private API
@@ -145,12 +199,21 @@ no due sources reconstructs the same effective inputs and does not publish.
    (`searchtern.ksaif.dev`, `jobscraper` links, hardcoded counts/dates). The
    generator, not the generated file, is the source of truth; not regenerated
    yet.
-2. `searchtern-api` `README.md` / `PRODUCTION_READINESS.md` still describe an
-   undeployed, Stripe-only implementation.
-3. `SearchTern` `docs/readiness.md` still reads as pre-deployment.
-4. Public/private artifact boundary (point 3 above) needs a product decision
-   before any scope change.
+2. ~~`searchtern-api` `README.md` / `PRODUCTION_READINESS.md` describe an
+   undeployed, Stripe-only implementation.~~ **Addressed 2026-12-14**: the README
+   records the measured production state and the baseline contract, and
+   `PRODUCTION_READINESS.md` distinguishes verified production, verified
+   staging, local implementation, and work that was only exercised in a draft.
+3. ~~`SearchTern` `docs/readiness.md` still reads as pre-deployment.~~
+   **Addressed 2026-12-14**: it carries a dated local-assessment banner and keeps
+   deployment, staging and local states distinct.
+4. Public/private artifact boundary: **the dependency is now removed**, so a
+   resize is a product decision rather than an API-breaking one. Still not
+   decided, and nothing was shrunk.
 5. Rotated feed token `SEARCHTERN_FEED_TOKEN_SHA256_NEXT` stays unpromoted until
    the 24–48 h observation completes.
 6. `SEARCHTERN_FEED_SOURCE` rollback is still "remove the variable and redeploy";
    the public baseline remains the fallback product.
+7. Additivity gate still unmet — Samsara 9 private-exclusive, Figma 0, Stripe 0
+   (31 dropped as shared links). Seven days of collection history do not exist
+   until 2026-12-21, so the gate cannot be evaluated earlier.
