@@ -154,3 +154,24 @@ Restored with `railway redeploy --commit bd276424c6e9cb72f422f14bca928c9177a928f
 database is configured"). `test_private_api_e2e` skips with "local private API harness not
 configured", so the job goes red even though the suite reports `OK (skipped=1)` — 387 tests still
 pass. The guard is broader than its message implies.
+
+## 6. Result: production ingests the private API (2026-12-14)
+
+Executed end to end. What is true now:
+
+| Fact | Value |
+| --- | --- |
+| Railway | project `pleasing-peace`, service `SearchTern`, env `production`, branch `main` |
+| Code serving | `bfd162f` (PR #113) |
+| Bucket | `searchtern-catalog`, account `f5901b03687cf76c09dfdd2ceee091f2` |
+| Variables | `CATALOG_STORE=r2`, `R2_BUCKET`, `R2_ENDPOINT`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `SEARCHTERN_FEED_SOURCE=private`, `SEARCHTERN_PRIVATE_FEED_URL`, `SEARCHTERN_PRIVATE_FEED_TOKEN` |
+| Serving generation | `a1bd56c619069bb7`, 87,842 rows (gated from 133,203 feed rows / 7 shards) |
+| Feed | private, generated `2026-12-14T18:47:58.422Z`, `/health` `status: healthy`, `feed_state: fresh` |
+| Rollback | previous generation `1e465a93d2e1c891` still in the bucket; the public source returns by removing `SEARCHTERN_FEED_SOURCE` and redeploying |
+
+Two traps found by doing it:
+
+1. **`CATALOG_STORE=r2` needs the four `R2_*` variables before the deploy.** Setting it without them crash-looped the service (`CatalogConfigError`) and took the site down until `railway redeploy --commit bd27642 --yes`.
+2. **`run_ingest()` ignored the feed selector.** It called `ingest.ingest(publish=True)` with no `source`, so the web process — the publisher in this single-service deployment — always read the public release feed, while `publisher.py` and the CLI passed `feed_source.open_source()`. Symptom: `POST /update` answered 200 in ~6 s without recording an attempt, because the public manifest was unchanged. Fixed in `bfd162f`, with a regression test in `backend/test_scheduler.py`.
+
+Provisioning note: an R2 access key pair must come from the dashboard (R2 → Manage R2 API Tokens → Object Read & Write on the bucket). Neither the wrangler OAuth session nor the `CLOUDFLARE_API_TOKEN` repository secret can create API tokens (403 / error 9109), so no scripted path exists from this machine.
