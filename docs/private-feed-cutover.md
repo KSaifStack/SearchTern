@@ -4,74 +4,86 @@ Written 2026-12-14 for the migration from the GitHub release feed to the private
 The code path already exists (`backend/feed_source.py`); this is a configuration change plus a
 verification sequence.
 
-## Status: blocked on host access
+## Where the backend actually runs: Railway
 
-The automation host that prepared this runbook has no route to the ThinkPad: `~/.ssh/config`
-contains only `github.com`, the repository has no deploy workflow (`.github/workflows/ci.yml`
-only), and nothing on this host runs the FastAPI backend. The three variables below therefore
-could not be applied, and the token could not be transferred. The website is still served from
-the public release feed, which remains the rollback path.
+Earlier revisions of this runbook said "ThinkPad". That was wrong, and it is recorded here so
+nobody repeats the mistake. Evidence gathered on 2026-12-14:
+
+- `https://api.searchtern.net/health` returns 200 with `x-railway-request-id` and
+  `x-railway-edge: atl1` response headers — the service is a Railway deployment.
+- Nothing on the local workstation (`clause`) listens on 8000/8001, no container and no systemd
+  unit runs the FastAPI app, and no `cloudflared` tunnel process exists there.
+- `backend/Dockerfile` is written for a container platform (its own comment names Railway), and
+  the repository ships no deploy workflow — `.github/workflows/ci.yml` only runs tests.
+
+Consequence: the three variables belong to the Railway service environment, not to a shell on any
+host, and changing them requires a Railway credential. The automation host has none: no `railway`
+CLI, no `RAILWAY_*` environment variables, no `~/.railway/config.json`, and the GitHub repository's
+secrets are only `DATABASE_URL` and the `R2_*` set.
+
+## Status: blocked on a Railway credential
+
+The change below could not be applied. The website is still served from the public GitHub release
+feed, which remains the rollback path.
 
 ## Before touching anything
 
-Record, on the ThinkPad, the current values (names only in any ticket or commit):
-
-- whether `SEARCHTERN_FEED_SOURCE` is set at all (unset = public release feed);
-- the current commit of the deployed backend, and how it is supervised (systemd unit or
-  container), so the restart command is known in advance;
-- `/health` output and one search result count, as the "before" baseline.
+- Note the deployed commit (Railway service → Deployments) and the current variable names; capture
+  `/health` output and one search result count as the baseline.
+- Do not delete `DATABASE_URL` or the `R2_*` variables while adding the three below.
 
 ## Apply
 
-1. Copy the new token from the API host (`searchtern-api/.local/feed-token`, mode 0600) to the
-   backend host over `scp`. Never paste it into a shell history, a ticket or a commit.
-2. Set, in the service environment (not in the repository):
+Dashboard (no tooling needed): Railway → the API service → **Variables** → add
 
-   ```env
-   SEARCHTERN_FEED_SOURCE=private
-   SEARCHTERN_PRIVATE_FEED_URL=https://searchtern-api.ksaifeldawlla.workers.dev
-   SEARCHTERN_PRIVATE_FEED_TOKEN=<the token, from the file>
-   ```
+```env
+SEARCHTERN_FEED_SOURCE=private
+SEARCHTERN_PRIVATE_FEED_URL=https://searchtern-api.ksaifeldawlla.workers.dev
+SEARCHTERN_PRIVATE_FEED_TOKEN=<new token>
+```
 
-   Optional: `SEARCHTERN_PRIVATE_FEED_GENERATION` to pin a generation,
-   `SEARCHTERN_PRIVATE_FEED_DOWNLOAD_HOSTS` to allow additional download hosts.
-3. Restart the backend, then confirm the startup validation accepted the configuration. A partial
-   configuration raises `SourceConfigError` at startup by design — that is a refusal, not a crash
-   to work around.
+then **Deploy** / restart the service. A changed variable alone does not restart a running service.
+
+If the Railway CLI is available and linked to the project, the same change is
+`railway variables --set "SEARCHTERN_FEED_SOURCE=private"` (and the other two), followed by a
+redeploy.
+
+The token is the 64-hex value in `searchtern-api/.local/feed-token` (mode 0600) on the workstation.
+Copy it through a channel that does not leave it in shell history or a ticket.
+
+Startup validation is intentionally strict: a partial configuration raises `SourceConfigError` and
+the service refuses to start. That is a refusal, not a crash to work around.
 
 ## Verify
 
 ```bash
-curl -sS -o /dev/null -w '%{http_code}\n' \
+curl -s -o /dev/null -w '%{http_code}\n' \
   -H "Authorization: Bearer $SEARCHTERN_PRIVATE_FEED_TOKEN" \
   https://searchtern-api.ksaifeldawlla.workers.dev/v1/feed/current    # expect 200
 ```
 
-Then on the running backend: the ingest report names generation `gen1-b351757b…` with 133,203
-rows and 7 shards; search, filters, pagination, a job detail page and an external apply link all
-still work; no `401`/`403` in the logs; and the catalog row count matches the release-feed
-baseline it replaced (133,194 public rows plus the private additions).
+Then: the ingest report names `gen1-b351757b…` with 133,203 rows and 7 shards; search, filters,
+pagination, a job detail page and an external apply link still work; no `401`/`403` in the Railway
+logs; catalog count near 133,194 public rows plus the 9 private-exclusive ones.
 
-Two consumer-side facts worth knowing: shard `sha256` covers the **uncompressed** payload, and
+Consumer-side facts worth knowing: shard `sha256` covers the **uncompressed** payload, and
 Cloudflare returns `403` to Python's `urllib` default User-Agent (`requests`, which
 `feed_source.py` uses, is unaffected).
 
 ## Rollback
 
-Unset `SEARCHTERN_FEED_SOURCE` (the public GitHub release stays the default) and restart. Verify
-`/health` and one search. No data migration is involved in either direction: the catalog is
-rebuilt from whichever source is selected.
+Remove `SEARCHTERN_FEED_SOURCE` and redeploy. The public GitHub release is the default source, so
+no data migration is involved in either direction.
 
 ## Token promotion
 
 Do **not** promote the new token into the primary Worker slot or delete
-`SEARCHTERN_FEED_TOKEN_SHA256_NEXT` until the backend has run on it and the observation window
-below has passed. No other consumer of `/v1/feed/*` exists in any repository on this host
-(inventoried 2026-12-14): only the backend, plus the API's own tests.
+`SEARCHTERN_FEED_TOKEN_SHA256_NEXT` until the service has run on it and the observation window has
+passed. No other consumer of `/v1/feed/*` exists in any repository on this machine (inventoried
+2026-12-14): only the backend, plus the API's own tests.
 
 ## Observation window
 
-Not yet started. Intended checks: ingestion refreshes on schedule, the served generation stays
-`complete`, freshness stays inside `MAX_AGE_HOURS=30`, no auth or download failures, and no
-duplicate or missing rows versus the release-feed baseline. This runbook makes no claim that
-observation happened.
+Not started. Intended checks: ingestion refreshes on schedule, the served generation stays
+`complete`, freshness stays inside `MAX_AGE_HOURS=30`, no auth or download failures, no duplicate
+or missing rows versus the release-feed baseline. This runbook claims no observation happened.
