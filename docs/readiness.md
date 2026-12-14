@@ -1,5 +1,16 @@
 # Readiness assessment — 2026-12-12
 
+> **Status of this document (2026-12-14):** a dated, local-only assessment. It is
+> not a deployment record. Since it was written the backend has been deployed to
+> Railway and serves the private feed; the CI skip gate was replaced; and the
+> private API publishes independently. Read every "NOT TESTED" row below as
+> "not tested *in this local exercise*", not as current production state. For
+> current state see `docs/SEARCHTERN_ECOSYSTEM_STATUS.md`.
+>
+> States are kept distinct throughout: implemented, tested locally, tested in CI,
+> tested in staging, deployed to production, authorized for production scheduling.
+> This document only ever claimed the first two.
+
 Local, isolated verification of the authenticated experience, worker memory,
 migrations, categories, CI, security, dataset delivery, browser reliability and
 digest email. Nothing was deployed, committed or pushed; no production Supabase,

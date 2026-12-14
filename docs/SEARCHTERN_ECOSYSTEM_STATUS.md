@@ -8,9 +8,9 @@ Measured 2026-12-14 (UTC).
 
 | Repository | Default branch | Head | Notes |
 | --- | --- | --- | --- |
-| `KSaifStack/SearchTern` | `main` | `3311d8b` | `dev` integrated via PR #114 (merge commit). Branch protection kept; no force-push. |
-| `KSaifStack/SearchTern-Listings` | `main` | `a6cd532` | Content-addressed upload fix. |
-| `KSaifStack/searchtern-api` | `main` | `a6d5052` | Scheduler work on `fix/independent-scheduling` (`0fd1f2a`), PR #1. |
+| `KSaifStack/SearchTern` | `main` | `0c27e86` | `dev` integrated via PR #114; status document via PR #115. Branch protection kept; no force-push. |
+| `KSaifStack/SearchTern-Listings` | `main` | `1542b9c` | Content-addressed upload fix, generator links, and the public-eligibility boundary (PR #1). |
+| `KSaifStack/searchtern-api` | `main` | `f78583a` | Scheduler work (PR #1) and effective-input fingerprint (PR #2). |
 
 `SearchTern` before/after: `bfd162f` → `3311d8b` (`dev` `ca0e234` merged in). The
 merge was conflict-free (`git merge-tree --write-tree` exit 0). Main-only work
@@ -79,6 +79,56 @@ Nothing was shrunk or deleted to force a number.
   dropped (shared non-posting URL), Figma 7 rows all overlapping the public
   baseline, Samsara 15 in scope with 9 private-exclusive. Additivity gate stays
   at ≥10 private-exclusive postings over 7 rolling days.
+
+## Privacy boundary (2026-12-14)
+
+`Listings/api_showcase.py` rendered README and country pages from the private API
+generation with only a 60-day lookback as a filter. No workflow invokes it, so no
+leak occurred, but the capability was unsafe. It now requires a positive
+allowlist: a row is eligible only when its `id` or canonical apply URL appears in
+the published baseline (`pages/searchtern.json`). A missing, empty or
+identity-less baseline refuses the run. `Listings/test_public_boundary.py` plants
+a private-only sentinel and asserts it is absent from the README, country pages
+and every file the stage writes.
+
+## Fingerprint contract (2026-12-14)
+
+A publication is warranted when the public manifest is newer than the served
+generation, or when the **effective private inputs** differ from what the served
+generation was built from. Effective inputs are the collected file unioned with
+the private rows the served generation still carries under TTL. Only `id` and
+`url_key` are hashed, sorted, so normalization timestamps cannot churn a
+generation. Sources that are not due keep their rows (`retained_not_due`); a
+failed source keeps its last-known-good rows; an empty successful board replaces
+only its own.
+
+## Staging evidence (2026-12-14, run 49397005243)
+
+`deploy-staging` with `publish=true`: every step succeeded — migrations applied to
+staging D1 (including `0004_publication_inputs`), staging Worker deployed,
+collection ran, a generation published, and `reconcile --shallow` reported
+`problems: []`.
+
+| Measure | Value |
+| --- | --- |
+| Staging generation | `gen1-81ed8153cc7673c5885769676220b46cedabcf1f2332e5602661d462f06c1881` |
+| Published rows | 133,203 over 7 shards, 175,566,256 bytes |
+| Composition | 133,194 public-unique, 9 private-unique, 0 overlap, 9 private-exclusive |
+| Source release | `feed-latest` release 442357383, `generated_at 2026-12-13T07:16:50Z` |
+| Import | 145,917 source rows → 135,590 accepted, 10,327 rejected |
+| Collection pass | `sources: []`, `jobs: 0` — no source was due, so the pass was a no-op |
+| Reconcile | `status: ok`, `problems: []` |
+
+That run used `force_publish`, so it proves the pipeline but not the no-change
+decision. Two further runs without it were dispatched:
+
+| Run | Result | Why |
+| --- | --- | --- |
+| 49397622009 | `published` | The previous generation recorded the old fingerprint semantics (`absent`); the first run under the new contract republishes once to record the effective inputs. |
+| 49398273973 | `up-to-date` | Same release, same no-due collection pass (`sources: []`, `jobs: 0`), same effective private inputs. No publication. |
+
+That pair is the no-change evidence: a fresh runner with no collected file and
+no due sources reconstructs the same effective inputs and does not publish.
 
 ## Workflow state
 
