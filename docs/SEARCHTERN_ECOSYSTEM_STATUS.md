@@ -48,6 +48,24 @@ runs hourly (`15 * * * *`) instead of six-hourly — due-ness is decided per sou
 from D1 `sources.last_success_at`, so the shorter trigger spends no extra rate
 budget.
 
+Two further defects blocked the hourly publisher and are fixed:
+
+- `recordedFingerprint` threw `no such table: publication_inputs` because
+  migration `0004` was never applied to production D1, so the publisher died
+  before it could publish. The table is change-detection bookkeeping, so it is
+  now optional in code: absent reads as "nothing recorded", which the existing
+  decision already treats as publish-once. Any other D1 error still fails.
+- `publish-listings` was scheduled at `0 * * * *`, the minute GitHub most often
+  delays or drops, and before the light feed is generated at `:07`. It moved to
+  `40 * * * *`.
+
+First successful automated publication: `gen1-1ec12216…`, 2026-12-14T23:24:53Z,
+**132,495 rows**, 7 shards, 175,049,579 bytes, `problems: []`, composition
+132,486 public-unique / 12 private-unique / 3 overlap / **9 private-exclusive**,
+captured from the release generation of 2026-12-14T23:02:24Z. `collect` was
+also proven live: 21 rows from three sources (Samsara 14, Figma 7, Stripe 0 with
+703 filtered out of scope and 31 shared links dropped).
+
 `SearchTern` before/after: `bfd162f` → `3311d8b` (`dev` `ca0e234` merged in). The
 merge was conflict-free (`git merge-tree --write-tree` exit 0). Main-only work
 survived: `backend/api.py:182` still reads
