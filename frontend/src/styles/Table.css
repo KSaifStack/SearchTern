@@ -675,7 +675,8 @@
   .jobs-status-summary {
     flex: 1;
     min-width: 0;
-    gap: 8px;
+    flex-wrap: wrap;
+    gap: 2px 8px;
   }
 
   .jobs-status-summary .result-count {
@@ -689,7 +690,8 @@
   }
 
   .results-header {
-    justify-content: center;
+    justify-content: flex-start;
+    min-width: 0;
   }
 
   .results-header .desktop-result-count {
@@ -697,10 +699,26 @@
   }
 
   .results-controls {
+    display: flex;
     width: 100%;
-    justify-content: center;
+    min-width: 0;
+    justify-content: flex-start;
+    align-items: center;
     gap: 8px;
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
+  }
+
+  .results-controls > * {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .results-controls .sort_btn {
+    min-height: 44px;
+  }
+
+  .search-input {
+    min-height: 44px;
   }
 
   /* Hide thead */
@@ -744,5 +762,94 @@
 
   .job-detail-cell::before {
     content: none;
+  }
+
+  .health_btn {
+    min-width: 44px;
+    min-height: 44px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0 12px;
+  }
+
+  .view_toggle_btn,
+  .job-card-save {
+    min-width: 44px;
+    min-height: 44px;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .job-card-role {
+    display: flex;
+    align-items: center;
+    min-height: 44px;
+    padding: 4px 0;
+    overflow: visible;
+    -webkit-line-clamp: unset;
+    -webkit-box-orient: initial;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    line-height: 1.45;
+  }
+
+  .job-card-fact-text {
+    min-width: 0;
+    white-space: normal;
+    overflow: visible;
+    overflow-wrap: anywhere;
+    text-overflow: clip;
+  }
+
+  .job-card-company {
+    white-space: normal;
+    overflow: visible;
+    overflow-wrap: anywhere;
+    text-overflow: clip;
+    line-height: 1.3;
+  }
+
+  .mantine-Pagination-control {
+    min-width: 44px;
+    min-height: 44px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .job-card-badges .mantine-Badge-root {
+    height: auto;
+    min-height: 24px;
+    padding: 3px 8px;
+    font-size: 12px;
+    line-height: 1.25;
+    white-space: normal;
+  }
+
+  .job-card-badges .mantine-Badge-label {
+    font-size: 12px;
+    line-height: 1.25;
+  }
+
+  .job-list-item {
+    min-height: 44px;
+  }
+
+  .job-list-role {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+  }
+
+  .inline-job-detail-apply,
+  .inline-job-detail-link {
+    min-height: 44px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 8px 12px;
   }
 }

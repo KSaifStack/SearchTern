@@ -2137,4 +2137,38 @@
   .lp-filter-result-apply {
     display: none;
   }
+
+  .landing-footer-inner {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.5rem;
+  }
+
+  .landing-footer-nav {
+    flex-wrap: wrap;
+    gap: 0.25rem 1rem;
+  }
+
+  .landing-footer-nav a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    padding: 0.5rem 0;
+  }
+
+  .landing-differentiator a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    padding: 0 4px;
+    margin: 0 -4px;
+  }
+
+  .lp-panel-home .home-card-link,
+  .lp-panel-home .recent-job-role,
+  .lp-panel-home .activity-text,
+  .lp-panel-home .activity-time,
+  .lp-panel-home .recent-job-location {
+    font-size: 0.75rem;
+  }
 }

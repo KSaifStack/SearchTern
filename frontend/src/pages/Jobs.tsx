@@ -572,7 +572,14 @@ function Jobs() {
           </div>
           <Popover width={280} position="bottom-start" withArrow shadow="md" opened={popoverOpened} onChange={setPopoverOpened} classNames={{ dropdown: 'health-popover' }}>
             <Popover.Target>
-              <button className="health_btn" onClick={() => {
+              <button
+                type="button"
+                className="health_btn"
+                aria-label="Check listing and data source health"
+                title="Listing and data source health"
+                aria-haspopup="dialog"
+                aria-expanded={popoverOpened}
+                onClick={() => {
                 if (!popoverOpened) {
                   checkHealth().then(setHealthStatus)
                   fetchSources().then(s => { setSources(s); setSourcePage(1) })
