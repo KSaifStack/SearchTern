@@ -11,6 +11,12 @@ Rules:
 
 ---
 
+## 2026-12-15 — Mobile UI responsiveness and accessibility
+
+Fixed mobile Jobs toolbar overflow and off-canvas controls, restored 44px interactive targets and accessible health-button labeling, improved mobile job title/company/location/badge readability, and fixed JobDetail padding, header wrapping, and related-role layout.
+Verified with tsc/build/lint and local browser audits at 320px, 390px, 1280px, and 1440px: no overflow, clipped elements, off-canvas controls, undersized targets, or sub-12px text on the mobile pages.
+Files: `frontend/src/pages/Jobs.tsx`, `frontend/src/pages/JobDetail.tsx`, `frontend/src/styles/Home.css`, `frontend/src/styles/SiteFooter.css`, `frontend/src/styles/Table.css`, `frontend/src/styles/landing.css`
+
 ## 2026-12-12 — Filter preferences stop following the wrong account
 
 Signing out re-labelled the device copy of the listings filters as a guest's, so the next account to sign in adopted them and saved them into its own metadata. The recorded owner is now preserved across sign-out, and the next account starts from defaults unless it has its own saved copy. Verified with a 5-check browser run, three consecutive clean passes.
