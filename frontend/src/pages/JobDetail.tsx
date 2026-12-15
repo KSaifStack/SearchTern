@@ -191,10 +191,10 @@ function JobDetail() {
     }
 
     return (
-        <section className="feature" style={{ padding: '40px 44px' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-                <Link to="/jobs" className="home-card-link">← Back to all listings</Link>
-                <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+        <section className="feature job-detail-page">
+            <div className="job-detail-header">
+                <Link to="/jobs" className="home-card-link job-detail-back">← Back to all listings</Link>
+                <div className="job-detail-badges">
                     {listingCount !== null && (
                         <Badge color="green" variant="transparent" size="lg" tt="none">{listingCount.toLocaleString()}+ listings</Badge>
                     )}
@@ -205,7 +205,7 @@ function JobDetail() {
                 </div>
             </div>
 
-            <div style={{ display: 'flex', gap: 10, alignItems: 'center', margin: '6px 0 14px' }}>
+            <div className="job-detail-company-row">
                 <img
                     src={`https://www.google.com/s2/favicons?domain=${job.company.replace(/[^a-zA-Z0-9]/g, '').toLowerCase()}.com&sz=64`}
                     style={{ width: '28px', height: '28px', borderRadius: '4px' }}
@@ -213,8 +213,8 @@ function JobDetail() {
                     alt=""
                 />
                 <Text fw={800} size="lg" c="var(--text-dark)">{job.company}</Text>
-                {meta?.faang && <Badge color="green" variant="light" size="sm">FAANG+</Badge>}
-                {job.visa_sponsor && <Badge color="teal" variant="light" size="sm">H-1B sponsor</Badge>}
+                {meta?.faang && <Badge color="green" variant="light" size="sm" className="job-detail-meta-badge">FAANG+</Badge>}
+                {job.visa_sponsor && <Badge color="teal" variant="light" size="sm" className="job-detail-meta-badge">H-1B sponsor</Badge>}
             </div>
             <Text fw={700} size="2.2rem" c="var(--text-dark)" lh={1.2} style={{ marginBottom: 8 }}>{job.role}</Text>
 
@@ -238,7 +238,7 @@ function JobDetail() {
                 </div>
             )}
 
-            <Text c="var(--text-muted)" size="sm" mb={16}>
+            <Text c="var(--text-muted)" size="sm" mb={16} className="job-detail-attribution">
                 This role is aggregated from public postings by <Link to="/" className="home-card-link" style={{ color: 'var(--primary-green)', fontWeight: 600 }}>SearchTern</Link>. Apply directly on the employer's site.
             </Text>
 
@@ -303,7 +303,7 @@ function JobDetail() {
                         <ul style={{ listStyle: 'none', padding: 0, margin: '8px 0 0' }}>
                             {siblings.map(s => (
                                 <li key={s.id}>
-                                    <Link to={`/jobs/${s.id}`} className="home-card-link">{s.role} · {s.location}</Link>
+                                    <Link to={`/jobs/${s.id}`} className="home-card-link job-detail-sibling-link">{s.role} · {s.location}</Link>
                                 </li>
                             ))}
                         </ul>

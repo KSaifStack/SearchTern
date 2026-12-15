@@ -33,6 +33,39 @@
 }
 .home-card-link:hover { text-decoration: underline; }
 
+.job-detail-page {
+    box-sizing: border-box;
+    width: 100%;
+    min-width: 0;
+    padding: 40px 44px;
+}
+
+.job-detail-header {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    margin-bottom: 12px;
+}
+
+.job-detail-badges {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+}
+
+.job-detail-company-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    margin: 6px 0 14px;
+}
+
 /* ── Recent Jobs rows ─────────────────────────────────────── */
 .recent-job-row {
     display: grid;
@@ -286,6 +319,24 @@ button.home-footer-link:hover {
   .stat-divider { display: none; } /* hide vertical dividers */
   .stat-ring-container { width: 100%; justify-content: center; }
   .home-layout { padding: 20px 16px; }
+
+  .job-detail-page { padding: 20px 16px; }
+  .job-detail-page .home-card-link { min-height: 44px; }
+  .job-detail-back,
+  .job-detail-attribution .home-card-link { display: inline-flex; align-items: center; }
+  .job-detail-badges .mantine-Badge-root { flex-shrink: 0; height: auto; min-height: 26px; max-width: 100%; white-space: normal; }
+  .job-detail-meta-badge { height: auto; min-height: 24px; padding: 3px 8px; }
+  .job-detail-meta-badge .mantine-Badge-label { font-size: 12px; line-height: 1.25; }
+  .job-detail-panels { grid-template-columns: minmax(0, 1fr); min-width: 0; }
+  .job-detail-panel,
+  .job-detail-panel ul,
+  .job-detail-panel li { min-width: 0; }
+  .job-detail-panel { overflow-wrap: anywhere; }
+  .job-detail-sibling-link { display: flex; align-items: center; min-height: 44px; padding: 10px 0; overflow-wrap: anywhere; line-height: 1.4; }
+
+  .home-card-header .home-card-link { display: inline-flex; align-items: center; min-height: 44px; }
+  .home-footer-links { flex-wrap: wrap; gap: 4px 16px; }
+  .home-footer-link { display: inline-flex; align-items: center; min-height: 44px; padding: 8px 4px; }
 }
 /* ── Job detail panels ─────────────────────────────────────── */
 .job-detail-panels {
