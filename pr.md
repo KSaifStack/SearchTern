@@ -11,6 +11,11 @@ Rules:
 
 ---
 
+## 2026-12-16 — Keep job search on back; cache FAANG+ matching
+
+Search text now persists in `?q=` through job detail and back, and `matchCompanyMeta` caches/pre-splits entries so FAANG+ and size filters stop rescanning all metadata per listing. Verified with build/lint and browser checks.
+Files: `frontend/src/pages/Jobs.tsx`, `frontend/src/pages/JobDetail.tsx`, `frontend/src/utils/companyMeta.ts`
+
 ## 2026-12-15 — Mobile UI responsiveness and accessibility
 
 Fixed mobile Jobs toolbar overflow and off-canvas controls, restored 44px interactive targets and accessible health-button labeling, improved mobile job title/company/location/badge readability, and fixed JobDetail padding, header wrapping, and related-role layout.

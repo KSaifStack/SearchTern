@@ -204,29 +204,46 @@ export interface CompanyMatch extends CompanyMeta {
   canonical: string
 }
 
+// Pre-split once: matchCompanyMeta used to re-split every METAS key on every
+// call, which made the FAANG+ toggle walk ~200 entries per listing.
+const META_ENTRIES = Object.entries(METAS).map(([raw, meta]) => ({
+  raw,
+  meta,
+  words: raw.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean),
+}))
+
+// Listings repeat the same employer thousands of times; cache the answer by
+// normalized name so a filter pass only pays for each distinct company.
+const MATCH_CACHE = new Map<string, CompanyMatch | null>()
+
 export function matchCompanyMeta(name: string): CompanyMatch | null {
   if (!name) return null
   const key = normalize(name)
-  if (METAS[key]) return { ...METAS[key], canonical: findCanonical(key) }
-  // Noisy ATS names (e.g. "Google LLC", "Amazon Web Services (AWS)"): match a
-  // canonical entry only as a contiguous run of whole words — never a substring
-  // of a longer word, or "Commercial Metals" becomes "meta" and "Physical
-  // Intelligence" becomes "intel".
-  const words = name.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean)
-  for (const [raw, meta] of Object.entries(METAS)) {
-    const kw = raw.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean)
-    if (!kw.length) continue
-    for (let i = 0; i + kw.length <= words.length; i++) {
-      if (kw.every((w, j) => words[i + j] === w)) {
-        return { ...meta, canonical: raw }
+  const cached = MATCH_CACHE.get(key)
+  if (cached !== undefined) return cached
+
+  let match: CompanyMatch | null = null
+  if (METAS[key]) {
+    match = { ...METAS[key], canonical: key }
+  } else {
+    // Noisy ATS names (e.g. "Google LLC", "Amazon Web Services (AWS)"): match a
+    // canonical entry only as a contiguous run of whole words — never a substring
+    // of a longer word, or "Commercial Metals" becomes "meta" and "Physical
+    // Intelligence" becomes "intel".
+    const words = name.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean)
+    for (const { raw, meta, words: kw } of META_ENTRIES) {
+      if (!kw.length) continue
+      for (let i = 0; i + kw.length <= words.length; i++) {
+        if (kw.every((w, j) => words[i + j] === w)) {
+          match = { ...meta, canonical: raw }
+          break
+        }
       }
+      if (match) break
     }
   }
-  return null
-}
-
-function findCanonical(key: string): string {
-  return key
+  MATCH_CACHE.set(key, match)
+  return match
 }
 
 export const EMPLOYEE_BUCKETS = [
