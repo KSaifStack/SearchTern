@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react"
-import { useParams, Link } from "react-router-dom"
+import { useParams, Link, useLocation } from "react-router-dom"
 import { Text, Badge, Divider } from "@mantine/core"
 import { notifications } from "@mantine/notifications"
 import { ArrowUpRight, Buildings, MapPin, Copy, BookmarkSimple, ShareNetwork } from "@phosphor-icons/react"
@@ -43,6 +43,8 @@ function metaDescription(job: Job): string {
 
 function JobDetail() {
     const { id } = useParams()
+    const location = useLocation()
+    const backTo = (location.state as { from?: string } | null)?.from || '/jobs'
     const [job, setJob] = useState<Job | null>(null)
     const [loading, setLoading] = useState(true)
     const [notFound, setNotFound] = useState(false)
@@ -185,7 +187,7 @@ function JobDetail() {
             <section className="feature" style={{ textAlign: 'center', padding: '60px 30px' }}>
                 <Text fw={800} size="xl" mb={8}>Job Not Found</Text>
                 <Text c="dimmed" size="sm" mb={24}>This listing may have expired or the link is wrong.</Text>
-                <Link to="/jobs" className="home-card-link">Browse all listings →</Link>
+                <Link to={backTo} className="home-card-link">Browse all listings →</Link>
             </section>
         )
     }
@@ -193,7 +195,7 @@ function JobDetail() {
     return (
         <section className="feature job-detail-page">
             <div className="job-detail-header">
-                <Link to="/jobs" className="home-card-link job-detail-back">← Back to all listings</Link>
+                <Link to={backTo} className="home-card-link job-detail-back">← Back to all listings</Link>
                 <div className="job-detail-badges">
                     {listingCount !== null && (
                         <Badge color="green" variant="transparent" size="lg" tt="none">{listingCount.toLocaleString()}+ listings</Badge>
