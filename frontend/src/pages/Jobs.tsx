@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useMemo } from "react"
-import { Link } from "react-router-dom"
+import { Link, useLocation, useSearchParams } from "react-router-dom"
 import { Pagination, Popover, Text, Select, Badge, Tooltip } from '@mantine/core'
 import { notifications } from '@mantine/notifications'
 import { checkHealth, fetchSources } from "../api/internships"
@@ -95,7 +95,10 @@ function jobKey(c: string, r: string, l: string): string {
 
 function Jobs() {
   const [allJobs, setAllJobs] = useState<Job[]>([])
-  const [search, setSearch] = useState('')
+  const [searchParams, setSearchParams] = useSearchParams()
+  const location = useLocation()
+  const initialQuery = searchParams.get('q') ?? ''
+  const [search, setSearch] = useState(initialQuery)
   const { addJob, removeJob, isJobTracked } = useTracker()
   const [page, setPage] = useState(1)
   const [loading, setLoading] = useState(true)
@@ -105,7 +108,7 @@ function Jobs() {
   const [sourcePage, setSourcePage] = useState(1)
   const [refreshCountdown, setRefreshCountdown] = useState(() => getSecondsUntilNextHour())
   const debounceRef = useRef<number | undefined>(undefined)
-  const [searchText, setSearchText] = useState('')
+  const [searchText, setSearchText] = useState(initialQuery)
   const [sortOpen, setSortOpen] = useState(false)
   const [roleOpen, setRoleOpen] = useState(false)
   const [filtersOpen, setFiltersOpen] = useState(false)
@@ -379,6 +382,14 @@ function Jobs() {
 
   const onSearchChange = (val: string) => {
     setSearch(val)
+    // Keep the query in the URL so browser back (and the detail page's back
+    // link) restores the same narrowed search instead of the full feed.
+    setSearchParams(prev => {
+      const next = new URLSearchParams(prev)
+      if (val) next.set('q', val)
+      else next.delete('q')
+      return next
+    }, { replace: true })
     clearTimeout(debounceRef.current)
     debounceRef.current = setTimeout(() => {
       setSearchText(val)
@@ -549,7 +560,11 @@ function Jobs() {
                 <a href={job.link} target="_blank" rel="noreferrer" className="inline-job-detail-apply">
                   Apply <ArrowSquareOut size={14} weight="bold" />
                 </a>
-                <Link to={`/jobs/${job.id}`} className="inline-job-detail-link">
+                <Link
+                  to={`/jobs/${job.id}`}
+                  state={{ from: `${location.pathname}${location.search}` }}
+                  className="inline-job-detail-link"
+                >
                   {job.has_overview ? 'View overview →' : 'View listing →'}
                 </Link>
               </footer>
