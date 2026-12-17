@@ -230,9 +230,14 @@ class CatalogRepository:
         age = (now_utc - last_publish_dt).total_seconds() / 3600 if last_publish_dt else None
 
         local_snapshot = self.active.current()
-        feed_generated_at = (
+        snapshot_feed_at = (
             (local_snapshot.manifest or {}).get("source_generated_at")
             if local_snapshot else None
+        )
+        # An unchanged republish keeps the same catalog generation but advances
+        # the upstream feed timestamp; status carries that latest observation.
+        feed_generated_at = _latest_timestamp(
+            snapshot_feed_at, status.get("last_feed_generated_at")
         )
         feed_dt = _parse(feed_generated_at)
         feed_age = (now_utc - feed_dt).total_seconds() / 3600 if feed_dt else None
@@ -252,7 +257,14 @@ class CatalogRepository:
             and (now_utc - started).total_seconds() < STAGING_STALE_HOURS * 3600
         )
         broken = attempt_status in ("failed", "abandoned")
-        recent = age is not None and age <= max_age_hours
+        # A successful unchanged check means the serving catalog still matches
+        # the upstream feed even though no new generation was published.
+        checked_recent = (
+            attempt_status in ("published", "unchanged")
+            and started is not None
+            and (now_utc - started).total_seconds() <= max_age_hours * 3600
+        )
+        recent = (age is not None and age <= max_age_hours) or checked_recent
 
         snapshot.update({
             "last_attempt": status.get("last_attempt_at"),
@@ -305,6 +317,17 @@ class CatalogRepository:
         elif local["state"] == "degraded" and snapshot["status"] == "healthy":
             snapshot["status"] = "degraded"
         return snapshot
+
+
+def _latest_timestamp(*values):
+    """Return the newest parseable timestamp value, preserving its original form."""
+    best_value = None
+    best_dt = None
+    for value in values:
+        parsed = _parse(value)
+        if parsed is not None and (best_dt is None or parsed > best_dt):
+            best_value, best_dt = value, parsed
+    return best_value
 
 
 def _parse(value) -> datetime | None:

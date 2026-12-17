@@ -148,6 +148,34 @@ class PipelineHealthTests(unittest.TestCase):
         self.assertAlmostEqual(result["feed_age_hours"], 2.0, delta=0.2)
         self.assertEqual(result["status"], "healthy")
 
+    def test_recent_unchanged_check_keeps_old_catalog_healthy_with_fresh_feed(self):
+        self.publish_feed(published_hours=10, feed_hours=10, generation="gen-old")
+        fresh = iso(0)
+        self.status(last_attempt_status="unchanged", last_attempt_at=fresh,
+                    last_feed_generated_at=fresh)
+        result = self.health()
+        self.assertEqual(result["status"], "healthy")
+        self.assertEqual(result["feed_state"], "fresh")
+        self.assertFalse(result["upstream_stale"])
+        self.assertEqual(result["feed_generated_at"], fresh)
+        self.assertAlmostEqual(result["feed_age_hours"], 0.0, delta=0.2)
+
+    def test_recent_unchanged_check_with_stale_feed_is_degraded(self):
+        self.publish_feed(published_hours=10, feed_hours=10, generation="gen-old")
+        self.status(last_attempt_status="unchanged", last_attempt_at=iso(0),
+                    last_feed_generated_at=iso(10))
+        result = self.health()
+        self.assertEqual(result["status"], "degraded")
+        self.assertEqual(result["feed_state"], "stale")
+        self.assertTrue(result["upstream_stale"])
+
+    def test_old_unchanged_check_does_not_keep_catalog_healthy(self):
+        self.publish_feed(published_hours=10, feed_hours=10, generation="gen-old")
+        self.status(last_attempt_status="unchanged", last_attempt_at=iso(10),
+                    last_feed_generated_at=iso(10))
+        result = self.health()
+        self.assertEqual(result["status"], "stale")
+
     def test_stale_upstream_feed_is_visible_even_when_the_catalog_is_fresh(self):
         # The publisher rebuilt the catalog from a manifest that is a day old.
         # Catalog age is 1h, feed age is 30h: the feed is what is stale.

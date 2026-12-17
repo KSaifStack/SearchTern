@@ -619,6 +619,19 @@ def ingest(
         pointer = catalog_store.read_pointer(store) if store is not None else None
         if pointer and pointer.get("generation") == generation:
             logger.info("ingest: manifest %s is already the active generation", mid[:12])
+            # The content is unchanged, but the upstream feed may have been
+            # republished with a newer generated_at. Record that observation so
+            # /health does not age out a catalog that still matches the feed.
+            _record(
+                store,
+                last_attempt_at=_now_iso(),
+                last_attempt_status="unchanged",
+                last_manifest_id=mid,
+                last_feed_source=_feed_source_name(source),
+                last_feed_generation=(manifest.get("generation_id")
+                                      or getattr(source, "generation_id", None)),
+                last_feed_generated_at=manifest.get("generated_at"),
+            )
             return {
                 "status": "unchanged",
                 "manifest_id": mid,
