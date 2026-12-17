@@ -39,6 +39,7 @@ JOB_TYPES = ("internship", "newgrad")
 # A publisher's clock can be slightly ahead of ours; more than this is not
 # skew, it is a corrupt or fabricated generation timestamp.
 MAX_CLOCK_SKEW = timedelta(hours=1)
+_MARKDOWN_LINK_RE = re.compile(r"\[([^\]]+)\]\((?:https?://)[^)]+\)", re.IGNORECASE)
 # 4xx means the request or the release layout is wrong, so retrying the same
 # URL only delays the failure. Timeouts and rate limits are still transient.
 _RETRYABLE_4XX = ("408", "429")
@@ -337,8 +338,9 @@ def normalize_row(row: dict) -> dict:
         value = row.get(key)
         return re.sub(r"\s+", " ", str(value or "")).strip()
 
+    company = _MARKDOWN_LINK_RE.sub(r"\1", text("company"))
     return {
-        "company": text("company"),
+        "company": company,
         "role": text("role"),
         "location": text("location"),
         "date": text("date"),
