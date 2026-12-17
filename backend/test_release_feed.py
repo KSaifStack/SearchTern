@@ -308,6 +308,14 @@ class RowValidationTests(unittest.TestCase):
     def test_rejects_rows_that_cannot_be_published(self):
         self.assertEqual(release_feed.invalid_reason(release_feed.normalize_row(row(company=""))), "missing company")
         self.assertEqual(release_feed.invalid_reason(release_feed.normalize_row(row(role=""))), "missing role")
+        self.assertEqual(
+            release_feed.invalid_reason(release_feed.normalize_row(row(role="市场销售实习生 Trainee"))),
+            "non-english",
+        )
+        self.assertEqual(
+            release_feed.invalid_reason(release_feed.normalize_row(row(company="Société Générale"))),
+            "non-english",
+        )
         self.assertEqual(release_feed.invalid_reason(release_feed.normalize_row(row(link=""))), "missing link")
         self.assertEqual(
             release_feed.invalid_reason(release_feed.normalize_row(row(link="ftp://x"))), "non-http link"
