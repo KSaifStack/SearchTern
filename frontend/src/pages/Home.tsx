@@ -88,7 +88,7 @@ function Home() {
                 </div>
                 <Divider orientation="vertical" className="stat-divider" />
                 <div className="stat-item">
-                    <Text className="stat-item-title" c="dimmed" size="xs" fw={600} mb={6}>Added Today</Text>
+                    <Text className="stat-item-title" c="dimmed" size="xs" fw={600} mb={6}>Posted Today</Text>
                     <Text className="stat-item-value" fw={800} c="var(--text-dark)">
                         {loading ? '—' : todayCount}
                     </Text>
