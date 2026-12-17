@@ -316,6 +316,15 @@ class RowValidationTests(unittest.TestCase):
     def test_accepts_a_complete_row(self):
         self.assertEqual(release_feed.invalid_reason(release_feed.normalize_row(row())), "")
 
+    def test_markdown_company_link_becomes_display_name(self):
+        job = release_feed.normalize_row(row(
+            company="[Calpion/Plutus Health](https://calpionplutus.bamboohr.com/careers/310/)"
+        ))
+        self.assertEqual(job["company"], "Calpion/Plutus Health")
+        self.assertEqual(release_feed.invalid_reason(job), "")
+        kept = release_feed.normalize_row(row(company="Dein Einstieg bei der ]init[ AG"))
+        self.assertEqual(kept["company"], "Dein Einstieg bei der ]init[ AG")
+
 
 class GeneratedAtTests(unittest.TestCase):
     """The manifest timestamp is the only evidence a feed is fresh."""
