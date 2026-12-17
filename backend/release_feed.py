@@ -362,6 +362,8 @@ def invalid_reason(job: dict) -> str:
         return "missing company"
     if not job["role"]:
         return "missing role"
+    if not job["company"].isascii() or not job["role"].isascii():
+        return "non-english"
     link = job["link"]
     if not link:
         return "missing link"
