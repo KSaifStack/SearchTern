@@ -278,6 +278,21 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(result["status"], "unchanged")
         self.assertEqual(calls["n"], before, "an unchanged feed must not re-download shards")
 
+    def test_unchanged_republish_records_latest_feed_provenance(self):
+        stable = row()
+        first, _ = feed([[stable]], generated_at="2026-12-12T15:47:03Z")
+        self.run_ingest(first)
+        before = catalog_store.read_status(self.store)
+
+        again, _ = feed([[stable]], generated_at="2026-12-13T00:00:00Z")
+        result = self.run_ingest(again)
+        self.assertEqual(result["status"], "unchanged")
+        status = catalog_store.read_status(self.store)
+        self.assertEqual(status["last_attempt_status"], "unchanged")
+        self.assertEqual(status["last_feed_generated_at"], "2026-12-13T00:00:00Z")
+        self.assertNotEqual(status["last_attempt_at"], before["last_attempt_at"])
+        self.assertEqual(status["last_success_at"], before["last_success_at"])
+
     def test_second_publication_becomes_active_and_drops_the_old_listing(self):
         first, _ = feed([[row(), row(company="Beta")]])
         self.run_ingest(first)
