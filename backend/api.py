@@ -10,6 +10,7 @@ from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 from dotenv import load_dotenv
 import threading
+import hashlib
 import time
 import sys
 import logging
@@ -595,6 +596,85 @@ def listing_count(request: Request, response: Response):
     if generation:
         response.headers["X-Catalog-Generation"] = generation
     return {"result": count}
+
+#Live registered user count — private stat for the Discord status counter
+_users_count_cache: dict = {"value": None, "at": 0.0}
+_users_count_lock = threading.Lock()
+_USERS_COUNT_TTL = 60.0
+
+
+def _registered_users_count():
+    now_ts = time.time()
+    with _users_count_lock:
+        cached = _users_count_cache.get("value")
+        if cached is not None and now_ts - _users_count_cache.get("at", 0) < _USERS_COUNT_TTL:
+            return cached
+    conn = read_db.get_conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT count(*) FROM auth.users")
+            row = cur.fetchone()
+        count = int(row[0]) if row else 0
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    with _users_count_lock:
+        _users_count_cache["value"] = count
+        _users_count_cache["at"] = now_ts
+    return count
+
+
+# Only the SearchTern Discord bot may read the count.
+_STATUS_DISCORD_APP_ID = "1583468080120467498"
+_STATUS_AUTH_CACHE: dict = {}
+_STATUS_AUTH_LOCK = threading.Lock()
+_STATUS_AUTH_OK_TTL = 300.0
+_STATUS_AUTH_BAD_TTL = 30.0
+
+
+def _valid_status_token(token):
+    if not token:
+        return False
+    key = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    now_ts = time.time()
+    with _STATUS_AUTH_LOCK:
+        hit = _STATUS_AUTH_CACHE.get(key)
+        if hit and hit[0] > now_ts:
+            return hit[1]
+    ok = False
+    try:
+        resp = requests.get(
+            "https://discord.com/api/v10/oauth2/applications/@me",
+            headers={"Authorization": f"Bot {token}", "User-Agent": "SearchTern-API/1.0"},
+            timeout=10,
+        )
+        ok = resp.status_code == 200 and str((resp.json() or {}).get("id")) == _STATUS_DISCORD_APP_ID
+    except Exception:
+        ok = False
+    with _STATUS_AUTH_LOCK:
+        if len(_STATUS_AUTH_CACHE) >= 32:
+            _STATUS_AUTH_CACHE.clear()
+        _STATUS_AUTH_CACHE[key] = (now_ts + (_STATUS_AUTH_OK_TTL if ok else _STATUS_AUTH_BAD_TTL), ok)
+    return ok
+
+
+@app.get("/stats/users")
+@limiter.limit("60/minute")
+def users_count(request: Request, authorization: str = Header(None)):
+    token = (authorization or "").strip()
+    if token.lower().startswith("bot "):
+        token = token[4:].strip()
+    elif token.lower().startswith("bearer "):
+        token = token[7:].strip()
+    if not _valid_status_token(token):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    try:
+        return {"result": _registered_users_count()}
+    except Exception as exc:
+        logger.warning("User count query failed: %s", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="User count unavailable.")
 
 #Resolve a job's current numeric id from its content fingerprint. Tracked jobs
 #store fingerprints (stable across rescrapes) but detail links need the live id.
