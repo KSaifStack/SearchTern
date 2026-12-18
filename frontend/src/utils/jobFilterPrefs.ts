@@ -1,5 +1,6 @@
 import type { User } from '@supabase/supabase-js'
 import { supabase } from '../lib/supabase'
+import { JOB_TYPE_OPTIONS, defaultTypeFilters, type JobTypeKey } from './jobTypes'
 
 /**
  * Saved filter/sort settings for the Listings page.
@@ -12,7 +13,7 @@ import { supabase } from '../lib/supabase'
 export interface JobFilterPrefs {
   sortOrder: string
   categoryFilters: string[]
-  typeFilters: { internship: boolean; newgrad: boolean }
+  typeFilters: Record<JobTypeKey, boolean>
   countryFilter: string
   stateFilter: string
   faangOnly: boolean
@@ -25,7 +26,7 @@ export interface JobFilterPrefs {
 export const DEFAULT_JOB_FILTERS: JobFilterPrefs = {
   sortOrder: 'newest',
   categoryFilters: [],
-  typeFilters: { internship: true, newgrad: true },
+  typeFilters: defaultTypeFilters(),
   countryFilter: '',
   stateFilter: '',
   faangOnly: false,
@@ -67,10 +68,9 @@ function sanitize(raw: unknown): JobFilterPrefs | null {
     categoryFilters: Array.isArray(r.categoryFilters)
       ? r.categoryFilters.filter((c): c is string => typeof c === 'string')
       : d.categoryFilters,
-    typeFilters: {
-      internship: bool(types.internship, d.typeFilters.internship),
-      newgrad: bool(types.newgrad, d.typeFilters.newgrad),
-    },
+    typeFilters: Object.fromEntries(
+      JOB_TYPE_OPTIONS.map(option => [option.key, bool(types[option.key], d.typeFilters[option.key])])
+    ) as Record<JobTypeKey, boolean>,
     countryFilter: str(r.countryFilter, d.countryFilter),
     stateFilter: str(r.stateFilter, d.stateFilter),
     faangOnly: bool(r.faangOnly, d.faangOnly),

@@ -196,7 +196,7 @@ class ListingStager:
     """
 
     max_age_days: int = MAX_AGE_DAYS
-    us_only: bool = True
+    us_only: bool = False
 
     def __post_init__(self):
         self._seen: set[str] = set()
@@ -562,7 +562,7 @@ def ingest(
     gates: Gates | None = None,
     cache_dir: str | None = None,
     max_age_days: int = MAX_AGE_DAYS,
-    us_only: bool = True,
+    us_only: bool = False,
     conn=None,
     store=None,
     cache_root: str | None = None,
