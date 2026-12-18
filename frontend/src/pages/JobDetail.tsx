@@ -9,6 +9,9 @@ import { useAuth } from "../components/AuthContext"
 import { useTracker } from "../components/useTracker"
 import { matchCompanyMeta, type CompanyMatch } from "../utils/companyMeta"
 import { activeResumeText, getLocalResumes } from "../services/resumeStorage"
+import { parseLocation } from "../utils/locationFilter"
+import { countryCodeForName } from "../utils/countries"
+import { jobTypeLabel, jsonLdEmploymentType } from "../utils/jobTypes"
 import "../styles/Home.css"
 
 const STALE_DAYS = 21
@@ -38,7 +41,7 @@ function validThrough(): string {
 }
 
 function metaDescription(job: Job): string {
-    return (job.description ?? "").replace(/\s+/g, " ").trim().slice(0, 155) || `${job.role} in ${job.location || 'remote/US'}. Apply directly through ${job.company}.`
+    return (job.description ?? "").replace(/\s+/g, " ").trim().slice(0, 155) || `${job.role} in ${job.location || 'location not listed'}. Apply directly through ${job.company}.`
 }
 
 function JobDetail() {
@@ -155,7 +158,7 @@ function JobDetail() {
             "@context": "https://schema.org",
             "@type": "JobPosting",
             title: job.role,
-            description: job.description ?? `${job.role} in ${job.location || 'remote/US'}. Apply directly through ${job.company}.`,
+            description: job.description ?? `${job.role} in ${job.location || 'location not listed'}. Apply directly through ${job.company}.`,
             hiringOrganization: { "@type": "Organization", name: job.company },
             jobLocation: {
                 "@type": "Place",
@@ -163,12 +166,12 @@ function JobDetail() {
                     "@type": "PostalAddress",
                     addressLocality: /remote|anywhere|telecommute/i.test(job.location ?? '') ? undefined : (job.location ?? '').split(',')[0],
                     addressRegion: /remote|anywhere|telecommute/i.test(job.location ?? '') ? undefined : (job.location ?? '').split(',')[1]?.trim(),
-                    addressCountry: "US",
+                    addressCountry: countryCodeForName(parseLocation(job.location ?? '').countries.find(c => c !== 'Remote')),
                 },
             },
             jobLocationType: /remote|anywhere|telecommute/i.test(job.location ?? '') ? "TELECOMMUTE" : undefined,
             directApply: true,
-            employmentType: job.type === 'newgrad' ? "FULL_TIME" : job.type === 'internship' ? "INTERN" : undefined,
+            employmentType: jsonLdEmploymentType(job.type),
             datePosted: postedDate(job.date),
             validThrough: validThrough(),
         } as Record<string, unknown>,
@@ -226,7 +229,7 @@ function JobDetail() {
                 </span>
                 {formatPosted(job.date) && (
                     <span style={{ display: 'flex', alignItems: 'center', gap: 6, color: 'var(--text-muted)', fontSize: 14 }}>
-                        <Buildings size={16} weight="bold" /> {job.type === 'newgrad' ? 'New Grad' : 'Internship'} · Posted {formatPosted(job.date)}
+                        <Buildings size={16} weight="bold" /> {jobTypeLabel(job.type)} · Posted {formatPosted(job.date)}
                     </span>
                 )}
             </div>

@@ -126,8 +126,14 @@ class StagerTests(unittest.TestCase):
         self.assertIsNone(stager.add(self._job(date="not a date"), "shard-a"))
         self.assertEqual(stager.stats["undated"], 1)
 
-    def test_non_us_rows_are_counted_not_silently_dropped(self):
+    def test_non_us_rows_are_kept_by_default(self):
         stager = ListingStager()
+        staged = stager.add(self._job(location="Toronto, Canada"), "shard-a")
+        self.assertIsNotNone(staged)
+        self.assertEqual(stager.stats["non_us"], 0)
+
+    def test_us_only_filter_remains_available(self):
+        stager = ListingStager(us_only=True)
         self.assertIsNone(stager.add(self._job(location="Toronto, Canada"), "shard-a"))
         self.assertEqual(stager.stats["non_us"], 1)
         self.assertEqual(stager.stats["reasons"]["non-us"], 1)

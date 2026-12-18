@@ -16,6 +16,7 @@ import {
 } from "../utils/jobFilterPrefs"
 import type { JobFilterPrefs } from "../utils/jobFilterPrefs"
 import { parseLocation, US_STATES, trimLocations } from "../utils/locationFilter"
+import { JOB_TYPE_OPTIONS, normalizeJobType, jobTypeLabel, defaultTypeFilters } from "../utils/jobTypes"
 import type { ParsedLocation } from "../utils/locationFilter"
 import { matchCompanyMeta, EMPLOYEE_BUCKETS, inEmployeeBucket } from "../utils/companyMeta"
 import { CompanyFavicon } from "../components/CompanyFavicon"
@@ -322,8 +323,10 @@ function Jobs() {
     if (countryFilter) jobs = jobs.filter(j => parsedLocations.get(j.id)?.countries.includes(countryFilter))
     if (stateFilter) jobs = jobs.filter(j => parsedLocations.get(j.id)?.states.includes(stateFilter))
     if (activeCategoryFilters.length) jobs = jobs.filter(j => j.category && activeCategoryFilters.includes(j.category))
-    if (!typeFilters.internship) jobs = jobs.filter(j => j.type === 'newgrad')
-    if (!typeFilters.newgrad) jobs = jobs.filter(j => j.type !== 'newgrad')
+    const selectedTypes = JOB_TYPE_OPTIONS.filter(option => typeFilters[option.key]).map(option => option.key)
+    if (selectedTypes.length !== JOB_TYPE_OPTIONS.length) {
+      jobs = jobs.filter(j => selectedTypes.includes(normalizeJobType(j.type)))
+    }
     // === true, not truthy: a stringified "false" must never match.
     if (visaSponsorActive) jobs = jobs.filter(j => j.visa_sponsor === true)
     if (faangOnly || employeeBucket) {
@@ -360,7 +363,7 @@ function Jobs() {
   const activeFilterCount =
     (recencyDays > 0 ? 1 : 0) +
     (hideStale ? 1 : 0) +
-    (typeFilters.internship && typeFilters.newgrad ? 0 : 1) +
+    (JOB_TYPE_OPTIONS.every(option => typeFilters[option.key]) ? 0 : 1) +
     (countryFilter ? 1 : 0) +
     (stateFilter ? 1 : 0) +
     (faangOnly ? 1 : 0) +
@@ -370,7 +373,7 @@ function Jobs() {
   function clearFilters() {
     setRecencyDays(0)
     setHideStale(false)
-    setTypeFilters({ internship: true, newgrad: true })
+    setTypeFilters(defaultTypeFilters())
     setCountryFilter('')
     setStateFilter('')
     setFaangOnly(false)
@@ -487,7 +490,7 @@ function Jobs() {
           const repost = (freshness.get(jobKey(job.company, job.role, job.location)) || 0) > 1
           const meta = matchCompanyMeta(job.company)
           const season = formatSeason(job.season)
-          const typeLabel = job.type === 'newgrad' ? 'New Grad' : 'Internship'
+          const typeLabel = jobTypeLabel(job.type)
           const salary = estimateSalary({
             category: job.category,
             type: job.type,
@@ -776,10 +779,7 @@ function Jobs() {
 
                   <div className="filters-section">
                     <span className="filters-section-label">Type</span>
-                    {[
-                      { key: 'internship' as const, label: 'Internship' },
-                      { key: 'newgrad' as const, label: 'New Grad' },
-                    ].map(t => (
+                    {JOB_TYPE_OPTIONS.map(t => (
                       <label key={t.key} className="filter-option">
                         <input
                           type="checkbox"

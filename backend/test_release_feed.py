@@ -262,9 +262,13 @@ class LoadJobsTests(unittest.TestCase):
         self.assertTrue(job["visa_sponsor"])
         self.assertEqual(job["category"], "")
 
-    def test_unknown_job_type_falls_back_to_internship(self):
+    def test_contract_job_type_is_preserved(self):
         job = release_feed.normalize_row(row(job_type="contract"))
-        self.assertEqual(job["type"], "internship")
+        self.assertEqual(job["type"], "contract")
+
+    def test_unknown_job_type_falls_back_to_other(self):
+        job = release_feed.normalize_row(row(job_type="volunteer"))
+        self.assertEqual(job["type"], "other")
 
 
 class BatchStreamingTests(unittest.TestCase):

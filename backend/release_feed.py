@@ -35,7 +35,35 @@ RETRY_AFTER_DEFAULT = 5.0
 MAX_RETRY_AFTER = 60.0
 
 _SHA16_RE = re.compile(r"^[0-9a-f]{16}$")
-JOB_TYPES = ("internship", "newgrad")
+JOB_TYPES = (
+    "internship",
+    "newgrad",
+    "fulltime",
+    "parttime",
+    "contract",
+    "temporary",
+    "other",
+)
+_JOB_TYPE_ALIASES = {
+    "intern": "internship",
+    "interns": "internship",
+    "internships": "internship",
+    "new_grad": "newgrad",
+    "newgrad": "newgrad",
+    "new grad": "newgrad",
+    "graduate": "newgrad",
+    "full-time": "fulltime",
+    "full time": "fulltime",
+    "full_time": "fulltime",
+    "part-time": "parttime",
+    "part time": "parttime",
+    "part_time": "parttime",
+    "contractor": "contract",
+    "contracts": "contract",
+    "temp": "temporary",
+    "temps": "temporary",
+    "temporary": "temporary",
+}
 # A publisher's clock can be slightly ahead of ours; more than this is not
 # skew, it is a corrupt or fabricated generation timestamp.
 MAX_CLOCK_SKEW = timedelta(hours=1)
@@ -331,8 +359,9 @@ def normalize_row(row: dict) -> dict:
     source string so ingestion can pass it through ``scraper.sort_date``.
     """
     job_type = str(row.get("job_type", "")).strip().lower()
-    if job_type == "new_grad":
-        job_type = "newgrad"
+    job_type = _JOB_TYPE_ALIASES.get(job_type, job_type)
+    if job_type not in JOB_TYPES:
+        job_type = "other"
 
     def text(key: str) -> str:
         value = row.get(key)
@@ -345,7 +374,7 @@ def normalize_row(row: dict) -> dict:
         "location": text("location"),
         "date": text("date"),
         "link": text("link"),
-        "type": job_type if job_type in JOB_TYPES else "internship",
+        "type": job_type,
         "season": "searchtern",
         "ats": text("ats_type"),
         "description": text("description") or None,
