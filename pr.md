@@ -11,6 +11,11 @@ Rules:
 
 ---
 
+## 2026-12-21 — Settings link in the mobile menu
+
+Signed-in users at 640px and below had no way to open Settings, because the link only existed in the desktop account dropdown. Added it above Log Out in the mobile menu and reset letter spacing so the link matches the button. AI-assisted; checked with tsc, eslint on `Navbar.tsx`, build, and the menu at 390px.
+Files: `frontend/src/components/Navbar.tsx`, `frontend/src/styles/navbar.css`
+
 ## 2026-12-16 — Keep job search on back; cache FAANG+ matching
 
 Search text now persists in `?q=` through job detail and back, and `matchCompanyMeta` caches/pre-splits entries so FAANG+ and size filters stop rescanning all metadata per listing. Verified with build/lint and browser checks.
