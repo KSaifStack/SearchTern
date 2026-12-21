@@ -16,7 +16,7 @@ pkill -f uvicorn 2>/dev/null
 echo "Starting SearchTern..."
 
 # Install backend deps and start
-(cd "$(dirname "$0")/backend" && pip install -r requirements.txt && python -m uvicorn api:app --reload) &
+(cd "$(dirname "$0")/backend" && .venv/bin/python -m uvicorn api:app --reload) &
 
 # Install frontend deps and start
 (cd "$(dirname "$0")/frontend" && npm install && npm run dev) &
