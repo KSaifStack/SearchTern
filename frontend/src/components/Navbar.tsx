@@ -59,6 +59,10 @@ function Navbar() {
                                 )}
                                 <span className="mobile-auth-email">{displayEmail}</span>
                             </div>
+                            <Link to="/settings" className="nav-profile-item" onClick={() => setMenuOpen(false)}>
+                                <GearSix weight="bold" />
+                                <span>Settings</span>
+                            </Link>
                             <button
                                 className="nav-profile-item"
                                 onClick={() => {
