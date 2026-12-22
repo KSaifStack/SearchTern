@@ -110,23 +110,64 @@ const CITY_TO_STATE: Record<string, string> = {
   'new orleans': 'LA', 'silicon valley': 'CA',
 }
 
-const word = (s: string) => `(?<![a-z0-9])${s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![a-z0-9])`
+interface TrieNode {
+  children: Map<number, TrieNode>
+  countries: number[]
+}
 
-const COUNTRY_PATTERNS: Array<[string, RegExp[]]> = KEYWORDS.map(([country, keywords]) => [
-  country,
-  [...new Set(keywords.map(k => k.toLowerCase()))].map(kw => new RegExp(word(kw), 'i')),
-])
+function newTrieNode(): TrieNode {
+  return { children: new Map(), countries: [] }
+}
+
+const KEYWORD_TRIE = newTrieNode()
+const KEYWORD_HIT = new Uint8Array(KEYWORDS.length)
+
+for (let countryIndex = 0; countryIndex < KEYWORDS.length; countryIndex++) {
+  for (const rawKeyword of KEYWORDS[countryIndex][1]) {
+    const keyword = rawKeyword.toLowerCase()
+    if (!keyword) continue
+    let node = KEYWORD_TRIE
+    for (let i = 0; i < keyword.length; i++) {
+      const code = keyword.charCodeAt(i)
+      let next = node.children.get(code)
+      if (!next) {
+        next = newTrieNode()
+        node.children.set(code, next)
+      }
+      node = next
+    }
+    if (!node.countries.includes(countryIndex)) node.countries.push(countryIndex)
+  }
+}
+
+// Same boundary semantics as the old `(?<![a-z0-9])kw(?![a-z0-9])` regexes on
+// lowercased text; non-ASCII chars are boundaries, matching the old behavior.
+const isAsciiAlnum = (code: number) =>
+  (code >= 48 && code <= 57) || (code >= 97 && code <= 122)
 
 function detectCountries(lower: string): string[] {
-  const found: string[] = []
-  for (const [country, patterns] of COUNTRY_PATTERNS) {
-    for (const pattern of patterns) {
-      if (pattern.test(lower)) {
-        found.push(country)
-        break
+  const hits: number[] = []
+  const length = lower.length
+  for (let i = 0; i < length; i++) {
+    if (i > 0 && isAsciiAlnum(lower.charCodeAt(i - 1))) continue
+    let node: TrieNode | undefined = KEYWORD_TRIE
+    for (let j = i; j < length; j++) {
+      node = node.children.get(lower.charCodeAt(j))
+      if (!node) break
+      const end = j + 1
+      if (node.countries.length && (end === length || !isAsciiAlnum(lower.charCodeAt(end)))) {
+        for (const countryIndex of node.countries) {
+          if (!KEYWORD_HIT[countryIndex]) {
+            KEYWORD_HIT[countryIndex] = 1
+            hits.push(countryIndex)
+          }
+        }
       }
     }
   }
+  hits.sort((a, b) => a - b)
+  const found = hits.map(countryIndex => KEYWORDS[countryIndex][0])
+  for (const countryIndex of hits) KEYWORD_HIT[countryIndex] = 0
   return found
 }
 

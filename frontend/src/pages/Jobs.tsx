@@ -245,7 +245,15 @@ function Jobs() {
 
   const parsedLocations = useMemo(() => {
     const map = new Map<number, ParsedLocation>()
-    for (const j of allJobs) map.set(j.id, parseLocation(j.location))
+    const byLocation = new Map<string, ParsedLocation>()
+    for (const j of allJobs) {
+      let parsed = byLocation.get(j.location)
+      if (!parsed) {
+        parsed = parseLocation(j.location)
+        byLocation.set(j.location, parsed)
+      }
+      map.set(j.id, parsed)
+    }
     return map
   }, [allJobs])
 

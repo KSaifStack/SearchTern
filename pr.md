@@ -11,6 +11,11 @@ Rules:
 
 ---
 
+## 2026-12-22 — Listings page loads without a multi-second freeze
+
+Replaced the per-country regex scan in `parseLocation` with one prebuilt keyword trie and reused parsed locations within each render, preserving exact country and state output. Verified parity on all 29,474 unique production locations, plus tsc, build, eslint and browser timings.
+Files: `frontend/src/utils/locationFilter.ts`, `frontend/src/pages/Jobs.tsx`, `pr.md`
+
 ## 2026-12-21 — Settings link in the mobile menu
 
 Signed-in users at 640px and below had no way to open Settings, because the link only existed in the desktop account dropdown. Added it above Log Out in the mobile menu and reset letter spacing so the link matches the button. AI-assisted; checked with tsc, eslint on `Navbar.tsx`, build, and the menu at 390px.
