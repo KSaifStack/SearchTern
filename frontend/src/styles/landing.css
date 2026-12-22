@@ -88,7 +88,8 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .lp-feature {
+  .lp-feature,
+  .lp-feature-copy {
     transition: none;
   }
 }
@@ -2040,8 +2041,10 @@
     padding-top: 0;
   }
 
+  /* Half the screen at most, so the feature copy below the window has room to
+     be read in full. Short phones get a smaller window (see max-height query). */
   .lp-product {
-    height: min(460px, 56svh);
+    height: min(440px, 50svh);
   }
 
   /* The panels scroll on a phone; let the page take over once a panel reaches
@@ -2050,14 +2053,24 @@
     overscroll-behavior: auto;
   }
 
+  /* The last copy stays docked until the window has left the screen: the
+     window's sticky range (the grid) ends the copy's height (--lp-tail, plus
+     the dock gap and paddings) before the features do. The section's padding
+     absorbs that overhang so the next section never overlaps it. Both
+     variables are measured in Landing.tsx. */
+  .lp-walkthrough {
+    padding-bottom: calc(var(--lp-tail, 0px) + 88px + 2rem);
+  }
+
   .lp-features {
     padding-bottom: 2rem;
+    margin-bottom: calc(-1 * (var(--lp-tail, 0px) + 88px));
   }
 
   .lp-feature {
-    min-height: 54vh;
+    min-height: 72svh;
     justify-content: flex-start;
-    padding: 2rem 0;
+    padding: 1.25rem 0 2rem;
     opacity: 0.6;
   }
 
@@ -2066,13 +2079,36 @@
   }
 
   .lp-feature-tracker {
-    min-height: 88vh;
+    min-height: 120svh;
+  }
+
+  /* Each feature's copy docks just below the pinned window while its feature
+     scrolls by, so the active copy is never under the window. The 16px gap
+     must match STACKED_DOCK_GAP in Landing.tsx. */
+  .lp-feature-copy {
+    position: sticky;
+    top: calc(var(--lp-sticky-h, 50svh) + 16px);
+    transition: opacity 200ms ease-out;
+  }
+
+  /* A copy the reader has moved past slides under the window; fade it out so
+     its lines are not sliced at the window's edge. */
+  .lp-feature.is-past .lp-feature-copy {
+    opacity: 0;
   }
 
   .lp-feature-title {
     font-size: clamp(1.85rem, 6.5vw, 2.4rem);
   }
 
+}
+
+/* Short phones (iPhone SE and similar): a smaller pinned window leaves room
+   for the longest feature copy below it. */
+@media (max-width: 980px) and (max-height: 720px) {
+  .lp-product {
+    height: min(360px, 44svh);
+  }
 }
 
 @media (max-width: 640px) {
