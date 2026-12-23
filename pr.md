@@ -10,6 +10,10 @@ Rules:
 - If a change is reverted, add a new entry saying so — don't delete the old one.
 
 ---
+## 2026-12-23 — Auth signup tab displays the correct page title
+
+Updated authentication metadata so the page title and description reflect the selected login or signup tab. AI-assisted; verified tab switching, metadata, browser console, and mobile layout.
+Files: frontend/src/App.tsx, frontend/src/pages/Auth.tsx, pr.md
 
 ## 2026-12-16 — Keep job search on back; cache FAANG+ matching
 
