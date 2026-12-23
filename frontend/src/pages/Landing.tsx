@@ -193,7 +193,7 @@ function Landing() {
       <section className="landing-trust-band" aria-label="SearchTern facts">
         <div className="landing-container">
           <h2 className="landing-trust-title">
-            Join <strong>20,000+</strong> students who've used SearchTern to manage their job search and land jobs at <strong>1000s</strong> of companies
+            Join thousands of students using SearchTern to manage their search and land roles at top companies
           </h2>
           <div className="landing-company-sources">
             <div className="landing-company-marquee" aria-label="FAANG+ companies">

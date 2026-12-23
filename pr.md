@@ -11,6 +11,11 @@ Rules:
 
 ---
 
+## 2026-12-23 — Landing trust claim states no unverifiable user count
+
+Replaced the "20,000+ students" claim with "Join thousands of students using SearchTern to manage their search and land roles at top companies" to follow the no-invented-data rule.
+Files: `frontend/src/pages/Landing.tsx`, `pr.md`
+
 ## 2026-12-22 — Listings page loads without a multi-second freeze
 
 Replaced the per-country regex scan in `parseLocation` with one prebuilt keyword trie and reused parsed locations within each render, preserving exact country and state output. Verified parity on all 29,474 unique production locations, plus tsc, build, eslint and browser timings.
