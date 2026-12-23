@@ -11,6 +11,12 @@ Rules:
 
 ---
 
+## 2026-12-23 — Highlight landing trust phrases in green
+
+Wrapped "thousands of students" and "top companies" in the existing trust-title emphasis style so both phrases render green.
+AI-assisted; verified with tsc, eslint on `Landing.tsx`, and build.
+Files: `frontend/src/pages/Landing.tsx`, `pr.md`
+
 ## 2026-12-23 — Landing trust claim states no unverifiable user count
 
 Replaced the "20,000+ students" claim with "Join thousands of students using SearchTern to manage their search and land roles at top companies" to follow the no-invented-data rule.
