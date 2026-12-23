@@ -5,6 +5,7 @@ import { notifications } from '@mantine/notifications';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../components/AuthContext';
 import {WarningCircleIcon, CheckCircleIcon, MagnifyingGlassIcon, KanbanIcon, CloudArrowUpIcon } from '@phosphor-icons/react';
+import { usePageMeta } from '../utils/seo';
 import '../styles/Auth.css';
 
 type Tab = 'login' | 'signup';
@@ -30,6 +31,16 @@ function Auth() {
     const [confirmPassword, setConfirmPassword] = useState('');
     const [loading, setLoading] = useState(false);
     const [googleLoading, setGoogleLoading] = useState(false);
+
+    usePageMeta({
+        title: tab === 'login'
+            ? 'SearchTern · Log In'
+            : 'SearchTern · Sign Up',
+        description: tab === 'login'
+            ? 'Log in or create a free SearchTern account to track listing applications across every stage.'
+            : 'Create a free SearchTern account to discover listings and track your job applications.',
+        path: '/auth',
+    });
 
     // If already logged in, redirect to tracker
     React.useEffect(() => {

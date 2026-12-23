@@ -131,14 +131,7 @@ function App() {
                                 <Route
                                     path="/auth"
                                     element={
-                                        <>
-                                            <RouteMeta meta={{
-                                                title: "SearchTern · Log In",
-                                                description: "Log in or create a free SearchTern account to track listing applications across every stage.",
-                                                path: "/auth",
-                                            }} />
-                                            <main className="auth-wrapper"><Auth /></main>
-                                        </>
+                                        <main className="auth-wrapper"><Auth /></main>
                                     }
                                 />
                                 <Route
