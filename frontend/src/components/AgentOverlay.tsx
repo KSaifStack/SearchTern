@@ -8,7 +8,7 @@ import {
     PaperPlaneTilt,
     ArrowClockwise,
 } from "@phosphor-icons/react";
-import { useAuth } from "./AuthContext";
+import { useAuth } from "./useAuth";
 import { useTracker } from "./useTracker";
 import { makeJobFingerprint } from "../utils/jobFingerprint";
 import {

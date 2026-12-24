@@ -1,13 +1,12 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { Modal, TextInput, Select, Textarea } from '@mantine/core';
 import { DateInput } from '@mantine/dates';
 import '@mantine/dates/styles.css';
 import type { JobStatus, TrackedJob } from './TrackerContext';
 import { JobCard } from './JobCard';
+import { STATUSES } from '../utils/jobStatus';
 
 import '../styles/JobModal.css';
-
-export const STATUSES: JobStatus[] = ['Saved', 'Applied', 'Interview', 'Offer', 'Rejected'];
 
 interface JobModalProps {
     opened: boolean;
@@ -31,7 +30,12 @@ export const JobModal: React.FC<JobModalProps> = ({ opened, onClose, editingJob,
 
     const [errors, setErrors] = useState({ company: false, role: false });
 
-    useEffect(() => {
+    // Reseed the form when the modal opens or is pointed at another job. Done
+    // during render (not in an effect) so the first committed frame already
+    // shows the right job.
+    const [seed, setSeed] = useState({ opened: false, editingJob, initialStatus });
+    if (seed.opened !== opened || seed.editingJob !== editingJob || seed.initialStatus !== initialStatus) {
+        setSeed({ opened, editingJob, initialStatus });
         if (opened) {
             setErrors({ company: false, role: false });
             if (editingJob) {
@@ -56,7 +60,7 @@ export const JobModal: React.FC<JobModalProps> = ({ opened, onClose, editingJob,
                 });
             }
         }
-    }, [opened, editingJob, initialStatus]);
+    }
 
     const handleSave = () => {
         const companyError = !formData.company.trim();

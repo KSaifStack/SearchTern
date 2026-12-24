@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { Button, Divider } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
 import { supabase } from '../lib/supabase';
-import { useAuth } from '../components/AuthContext';
+import { useAuth } from '../components/useAuth';
 import {WarningCircleIcon, CheckCircleIcon, MagnifyingGlassIcon, KanbanIcon, CloudArrowUpIcon } from '@phosphor-icons/react';
 import { usePageMeta } from '../utils/seo';
 import '../styles/Auth.css';

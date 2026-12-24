@@ -4,7 +4,7 @@ import {
 } from '@mantine/core'
 import { notifications } from '@mantine/notifications'
 import { CheckCircleIcon, FilePdfIcon, WarningCircleIcon } from '@phosphor-icons/react'
-import { useAuth } from './AuthContext'
+import { useAuth } from './useAuth'
 import {
   clampDailyCount, DAILY_COUNT_MAX, DAILY_COUNT_MIN, EMPTY_PROFILE, JOB_TYPE_OPTIONS, METRO_OPTIONS,
   ROLE_OPTIONS, WORK_AUTH_OPTIONS,

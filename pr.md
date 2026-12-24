@@ -10,6 +10,11 @@ Rules:
 - If a change is reverted, add a new entry saying so — don't delete the old one.
 
 ---
+## 2026-12-24 — Frontend lint passes repo-wide
+
+Cleared the 8 remaining eslint errors and the `Jobs.tsx` memo dependency warning without suppressions: hooks, contexts and status constants moved out of component files, and three effects no longer set state synchronously. AI-assisted; verified with lint, tsc, build, and a before/after browser run of auth, theme, settings, tracker modals and category filters.
+Files: `frontend/src/main.tsx`, `frontend/src/components/{Root,AuthContext,ThemeContext,JobCard,JobModal}.tsx`, `frontend/src/components/{useAuth,useTheme}.ts`, `frontend/src/utils/jobStatus.ts`, `frontend/src/pages/{Settings,Jobs}.tsx`, import updates in their consumers, `pr.md`
+
 ## 2026-12-24 — New green bird logo across brand assets
 
 Replaced the old magnifier-bird mark with the new green flying-bird logo in the main logo, favicons, ICO, and apple-touch icon.

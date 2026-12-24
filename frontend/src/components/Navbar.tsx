@@ -1,7 +1,7 @@
 import { useState, useRef, useEffect } from "react"
 import "../styles/navbar.css"
 import { Link, useLocation, useNavigate } from "react-router-dom"
-import { useAuth } from "./AuthContext"
+import { useAuth } from "./useAuth"
 import { CaretDown, SignOut, SignIn, UserPlus, Info, GearSix } from "@phosphor-icons/react"
 import { notifications } from "@mantine/notifications"
 

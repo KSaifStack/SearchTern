@@ -13,7 +13,8 @@ import {
   X,
 } from "@phosphor-icons/react";
 import { CompanyFavicon } from "../CompanyFavicon";
-import { JobCard, STATUS_COLORS } from "../JobCard";
+import { JobCard } from "../JobCard";
+import { STATUS_COLORS } from "../../utils/jobStatus";
 import type { JobStatus, TrackedJob } from "../TrackerContext";
 import { getSecondsUntilNextHour } from "../../services/internshipmanager";
 import { prefersReducedMotion } from "./useInView";

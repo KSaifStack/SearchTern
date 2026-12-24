@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
-import { useAuth } from './AuthContext'
+import { useAuth } from './useAuth'
 import {
   accountProfile, claimLocalProfile, loadLocalProfile, localProfileOwner, saveAccountProfile, saveLocalProfile,
 } from '../utils/forYou'
