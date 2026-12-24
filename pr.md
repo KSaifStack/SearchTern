@@ -10,6 +10,12 @@ Rules:
 - If a change is reverted, add a new entry saying so — don't delete the old one.
 
 ---
+## 2026-12-24 — New green bird logo across brand assets
+
+Replaced the old magnifier-bird mark with the new green flying-bird logo in the main logo, favicons, ICO, and apple-touch icon.
+AI-assisted; verified with a frontend build and image checks.
+Files: `frontend/src/assets/Logo.png`, `frontend/public/favicon.png`, `frontend/public/favicon-96x96.png`, `frontend/public/favicon-144x144.png`, `frontend/public/favicon.ico`, `pr.md`
+
 ## 2026-12-24 — Landing feature copy stays clear of the sticky preview on mobile
 
 At 980px and below, feature copy scrolled under the pinned product window, so the active title/description was hidden or sliced at its edge. The window is now smaller on short screens, each feature's copy docks just below the window's measured height, the active state and tracker stages follow the docked copy, and passed copies fade out; desktop is unchanged. AI-assisted; checked with tsc, eslint on `Landing.tsx`, build, a 10px-step scroll audit at 390×844 and 375×667 (active copy never under the window, no horizontal overflow), and before/after desktop screenshots at 1440×900.
