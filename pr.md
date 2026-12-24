@@ -11,6 +11,12 @@ Rules:
 
 ---
 
+## 2026-12-24 — New green bird logo across brand assets
+
+Replaced the old magnifier-bird mark with the new green flying-bird logo in the main logo, favicons, ICO, and apple-touch icon.
+AI-assisted; verified with a frontend build and image checks.
+Files: `frontend/src/assets/Logo.png`, `frontend/public/favicon.png`, `frontend/public/favicon-96x96.png`, `frontend/public/favicon-144x144.png`, `frontend/public/favicon.ico`, `pr.md`
+
 ## 2026-12-23 — Highlight landing trust phrases in green
 
 Wrapped "thousands of students" and "top companies" in the existing trust-title emphasis style so both phrases render green.
