@@ -5,7 +5,7 @@ import { notifications } from '@mantine/notifications'
 import {
   BookmarkSimpleIcon, CheckIcon, EnvelopeSimpleIcon, PencilSimpleIcon, SparkleIcon, WarningCircleIcon,
 } from '@phosphor-icons/react'
-import { useAuth } from './AuthContext'
+import { useAuth } from './useAuth'
 import { useForYou } from './useForYou'
 import { useTracker } from './useTracker'
 import { CompanyFavicon } from './CompanyFavicon'

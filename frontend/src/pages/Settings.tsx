@@ -21,8 +21,8 @@ import {
     FileText,
     CaretDown,
 } from "@phosphor-icons/react"
-import { useAuth } from "../components/AuthContext"
-import { useTheme } from "../components/ThemeContext"
+import { useAuth } from "../components/useAuth"
+import { useTheme } from "../components/useTheme"
 import Resume from "./Resume"
 import "../styles/Settings.css"
 import {
@@ -80,34 +80,33 @@ const [agentError, setAgentError] = useState<string | null>(null)
     const displayName: string = user?.user_metadata?.full_name ?? user?.user_metadata?.name ?? ''
     const displayEmail = user?.email ?? user?.user_metadata?.email ?? ''
 
-    const loadAgentData = useCallback(async () => {
-        if (!userId) {
-            setAgentsAvailable(false)
-            setAgentKeys([])
-            setActivity([])
-            return
-        }
-        const probe = await fetchAgentSettingsProbe(userId)
-        if (probe.settings === null) {
-            setAgentsAvailable(false)
-            setAgentError(probe.status === null ? "network" : `HTTP ${probe.status}`)
-            return
-        }
-        setAgentsAvailable(true)
-        setAgentError(null)
-        const { settings } = probe
-        const [keys] = await Promise.all([
-            fetchAgentKeys(userId),
-        ])
-        setAgentEnabled(settings.enabled)
-        setShowTrackerTab(settings.showTrackerTab)
-        setAgentKeys(keys)
-        setActivity(await fetchAgentActivity(userId))
+    // State is only set from the probe's callback, never synchronously, so the
+    // effect below can call this directly. The signed-out case needs no state:
+    // the page renders its own message (or redirects) without a user.
+    const loadAgentData = useCallback(() => {
+        if (!userId) return
+        void fetchAgentSettingsProbe(userId).then(async (probe) => {
+            if (probe.settings === null) {
+                setAgentsAvailable(false)
+                setAgentError(probe.status === null ? "network" : `HTTP ${probe.status}`)
+                return
+            }
+            setAgentsAvailable(true)
+            setAgentError(null)
+            const { settings } = probe
+            const [keys] = await Promise.all([
+                fetchAgentKeys(userId),
+            ])
+            setAgentEnabled(settings.enabled)
+            setShowTrackerTab(settings.showTrackerTab)
+            setAgentKeys(keys)
+            setActivity(await fetchAgentActivity(userId))
+        })
     }, [userId])
 
     useEffect(() => {
-        void loadAgentData()
-        const onFocus = () => void loadAgentData()
+        loadAgentData()
+        const onFocus = () => loadAgentData()
         window.addEventListener("focus", onFocus)
         return () => { window.removeEventListener("focus", onFocus) }
     }, [loadAgentData])
@@ -287,7 +286,7 @@ const [agentError, setAgentError] = useState<string | null>(null)
                     <div className="settings-agent-unavailable">
                         <WarningCircle size={20} weight="bold" className="settings-agent-unavailable-icon" />
                         <p className="settings-muted">Backend error ({agentError ?? "unknown"}). Please try again.</p>
-                        <button className="settings-btn settings-btn-secondary" onClick={() => void loadAgentData()} disabled={!loadAgentData}>
+                        <button className="settings-btn settings-btn-secondary" onClick={() => loadAgentData()} disabled={!loadAgentData}>
                             <ArrowClockwise size={16} weight="bold" />
                             Retry
                         </button>

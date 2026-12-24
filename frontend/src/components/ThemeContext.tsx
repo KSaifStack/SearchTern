@@ -1,5 +1,6 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from "react"
-import { useAuth } from "./AuthContext"
+import { useEffect, useState, type ReactNode } from "react"
+import { useAuth } from "./useAuth"
+import { ThemeContext, type Theme } from "./useTheme"
 
 const STORAGE_KEY = "searchtern_theme"
 // The pre-paint script in index.html and this provider both have to decide the
@@ -7,16 +8,6 @@ const STORAGE_KEY = "searchtern_theme"
 // choice from a leftover key. This marker is that distinction: it is only ever
 // written while signed in, so a key without it isn't ours to apply.
 const AUTHED_KEY = "searchtern_theme_authed"
-
-type Theme = "light" | "dark"
-
-interface ThemeContextType {
-    theme: Theme
-    toggleTheme: () => void
-    setTheme: (t: Theme) => void
-}
-
-const ThemeContext = createContext<ThemeContextType | undefined>(undefined)
 
 /** null means this visitor has never picked a theme themselves while signed in. */
 function storedPreference(): Theme | null {
@@ -75,10 +66,4 @@ export const ThemeProvider: React.FC<{ children: ReactNode }> = ({ children }) =
             {children}
         </ThemeContext.Provider>
     )
-}
-
-export const useTheme = () => {
-    const ctx = useContext(ThemeContext)
-    if (!ctx) throw new Error("useTheme must be used within a ThemeProvider")
-    return ctx
 }

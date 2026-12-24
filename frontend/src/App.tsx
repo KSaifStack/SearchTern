@@ -12,7 +12,7 @@ import { AgentOverlay } from "./components/AgentOverlay"
 import ErrorBoundary from "./components/ErrorBoundary"
 import { usePageMeta } from "./utils/seo"
 import type { PageMeta } from "./utils/seo"
-import { useAuth } from "./components/AuthContext"
+import { useAuth } from "./components/useAuth"
 
 // Route-level code splitting. Every page used to be pulled into the one entry
 // bundle, so opening /jobs paid to parse JobDetail, Tracker, Settings and the

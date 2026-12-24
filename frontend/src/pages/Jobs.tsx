@@ -8,7 +8,7 @@ import type { Icon } from '@phosphor-icons/react';
 import "../styles/Table.css"
 import { getRecent, clearCache, getSecondsUntilNextHour } from "../services/internshipmanager"
 import { useTracker } from "../components/useTracker"
-import { useAuth } from "../components/AuthContext"
+import { useAuth } from "../components/useAuth"
 import { makeJobFingerprint } from "../utils/jobFingerprint"
 import {
   DEFAULT_JOB_FILTERS, loadLocalJobFilters, saveLocalJobFilters, accountJobFilters, saveAccountJobFilters,
@@ -360,7 +360,7 @@ function Jobs() {
       const bNum = isNaN(bParsed) ? 999 : bParsed
       return sortOrder === 'newest' ? aNum - bNum : bNum - aNum
     })
-  }, [allJobs, searchText, sortOrder, categoryFilters, typeFilters, countryFilter, stateFilter, parsedLocations, faangOnly, visaSponsorActive, employeeBucket, hideStale, recencyDays])
+  }, [allJobs, searchText, sortOrder, activeCategoryFilters, typeFilters, countryFilter, stateFilter, parsedLocations, faangOnly, visaSponsorActive, employeeBucket, hideStale, recencyDays])
 
   const totalPages = useMemo(() => Math.max(1, Math.ceil(filtered.length / perPage)), [filtered, perPage])
   // Derived, not stored: clamping in an effect caused an extra render pass when

@@ -28,7 +28,8 @@
 .tracker-column-wrapper {
     flex: 1;
     display: flex;
-    min-width: 0;
+    /* Matches .tracker-column, so a narrow board scrolls instead of overlapping. */
+    min-width: 220px;
     max-width: 100%;
 }
 

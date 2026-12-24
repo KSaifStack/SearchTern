@@ -37,7 +37,7 @@ import {
     uniqueResumeName,
     resumeToText,
 } from "../services/resumeStorage"
-import { useAuth } from "../components/AuthContext"
+import { useAuth } from "../components/useAuth"
 import "../styles/Settings.css"
 import "../styles/Resume.css"
 

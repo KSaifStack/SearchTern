@@ -15,12 +15,13 @@ import { sortableKeyboardCoordinates } from '@dnd-kit/sortable';
 import { Robot, UserPlus } from '@phosphor-icons/react';
 import { useTracker } from '../components/useTracker';
 import type { JobStatus, TrackedJob } from '../components/TrackerContext';
-import { useAuth } from '../components/AuthContext';
-import { useTheme } from '../components/ThemeContext';
+import { useAuth } from '../components/useAuth';
+import { useTheme } from '../components/useTheme';
 import { AgentPanel } from '../components/AgentPanel';
 import { fetchAgentSettings, fetchPendingAgentProposals } from '../api/agent';
 import { Column, JobCard } from '../components/JobCard';
-import { JobModal, STATUSES } from '../components/JobModal';
+import { JobModal } from '../components/JobModal';
+import { STATUSES } from '../utils/jobStatus';
 import "../styles/Tracker.css";
 
 function Tracker() {

@@ -6,17 +6,10 @@ import { notifications } from '@mantine/notifications';
 import { ShareNetwork } from '@phosphor-icons/react';
 import type { JobStatus, TrackedJob } from './TrackerContext';
 import { pullLookup } from '../api/internships';
+import { STATUS_COLORS } from '../utils/jobStatus';
 import { CompanyFavicon } from './CompanyFavicon';
 
 const PER_PAGE = 5;
-
-export const STATUS_COLORS: Record<JobStatus, string> = {
-    'Saved': '#94a3b8',
-    'Applied': '#3b82f6',
-    'Interview': '#f59e0b',
-    'Offer': '#22c55e',
-    'Rejected': '#ef4444'
-};
 
 export const JobCard = ({ job, onClick }: { job: TrackedJob, onClick?: () => void }) => {
     const addedLabel = (() => {

@@ -1,7 +1,7 @@
 import { useEffect } from "react"
 import { notifications } from "@mantine/notifications"
 import { MoonStars } from "@phosphor-icons/react"
-import { useAuth } from "./AuthContext"
+import { useAuth } from "./useAuth"
 
 /**
  * Signed-out visitors are pinned to light (see ThemeContext), because the
