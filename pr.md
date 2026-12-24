@@ -10,6 +10,11 @@ Rules:
 - If a change is reverted, add a new entry saying so — don't delete the old one.
 
 ---
+## 2026-12-24 — Tracker columns no longer overlap on mid-width windows
+
+Between 641px and about 1240px the board's column wrappers shrank below the columns' 220px minimum, so columns drew over each other. Wrappers now share that minimum and the board scrolls sideways instead. AI-assisted; verified at 320–1440px and with the Agent hub open.
+Files: `frontend/src/styles/Tracker.css`, `pr.md`
+
 ## 2026-12-24 — Frontend lint passes repo-wide
 
 Cleared the 8 remaining eslint errors and the `Jobs.tsx` memo dependency warning without suppressions: hooks, contexts and status constants moved out of component files, and three effects no longer set state synchronously. AI-assisted; verified with lint, tsc, build, and a before/after browser run of auth, theme, settings, tracker modals and category filters.
