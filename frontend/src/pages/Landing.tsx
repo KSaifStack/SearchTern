@@ -54,11 +54,40 @@ const FEATURES = [
   },
 ];
 
+// Gap between the pinned window and a docked feature copy on stacked layouts.
+// Must match the 16px in `.lp-feature-copy { top: … }` in landing.css.
+const STACKED_DOCK_GAP = 16;
+
+// The line, in viewport pixels, where a docked feature copy rests: the pinned
+// window's height plus the gap.
+const stackedDockLine = (visual: HTMLElement | null) => (visual?.offsetHeight ?? 0) + STACKED_DOCK_GAP;
+
+const paddingTop = (node: HTMLElement) => parseFloat(getComputedStyle(node).paddingTop) || 0;
+
+// How far a feature scrolls while its copy stays docked: its content height
+// minus the copy's own height.
+function stackedDockSpan(feature: HTMLElement, copy: HTMLElement) {
+  const style = getComputedStyle(feature);
+  const content =
+    feature.clientHeight - (parseFloat(style.paddingTop) || 0) - (parseFloat(style.paddingBottom) || 0);
+  return Math.max(1, content - copy.offsetHeight);
+}
+
+// 0 when the tracker copy docks, 1 when the next feature starts pushing it.
+function stackedStageProgress(feature: HTMLElement, copy: HTMLElement, dock: number) {
+  const contentTop = feature.getBoundingClientRect().top + paddingTop(feature);
+  const progress = (dock - contentTop) / stackedDockSpan(feature, copy);
+  return Math.min(1, Math.max(0, progress));
+}
+
 function Landing() {
   const [listingCount, setListingCount] = useState<number | null>(null);
   const [state, setState] = useState(0);
   const [stageIndex, setStageIndex] = useState(0);
   const featureRefs = useRef<Array<HTMLElement | null>>([]);
+  const copyRefs = useRef<Array<HTMLDivElement | null>>([]);
+  const walkthroughRef = useRef<HTMLElement | null>(null);
+  const visualRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -79,19 +108,20 @@ function Landing() {
 
     const update = () => {
       frame = 0;
-      // Stacked layouts pin the window across the top of the screen, so a
-      // feature only becomes readable once its top clears the window: wait for
-      // 62% of the viewport. Side by side, each feature centers its copy in a
-      // 62vh block, so that same wait fired after the text had been read.
-      const anchor = window.innerHeight * (stacked.matches ? 0.62 : 0.35);
+      if (stacked.matches) {
+        updateStacked();
+        return;
+      }
+      // Side by side, each feature centers its copy in a 62vh block.
+      const anchor = window.innerHeight * 0.35;
       // The tracker stage keeps its own anchor so scrolling through the tracker
       // card still maps the same way to Applied → Offer.
       const stageAnchor = window.innerHeight * 0.62;
       let nextState = 0;
       featureRefs.current.forEach((node, index) => {
         // A 2px tolerance absorbs the sub-pixel gap between a feature's rounded
-        // scroll target and the anchor on small screens, which otherwise leaves
-        // the last state one scroll step behind.
+        // scroll target and the anchor, which otherwise leaves the last state
+        // one scroll step behind.
         if (node && node.getBoundingClientRect().top <= anchor + 2) nextState = index + 1;
       });
       setState((prev) => (prev === nextState ? prev : nextState));
@@ -105,19 +135,77 @@ function Landing() {
       }
     };
 
+    // Stacked layouts pin the window across the top of the screen and each
+    // feature's copy docks just below it (see landing.css). A feature is active
+    // from the moment its copy docks until the next feature starts pushing it
+    // under the window, so the active copy is always fully in view.
+    const updateStacked = () => {
+      const dock = stackedDockLine(visualRef.current);
+      const copies = copyRefs.current;
+      let nextState = 0;
+      copies.forEach((copy, index) => {
+        if (copy && copy.getBoundingClientRect().top <= dock + 2) nextState = index + 1;
+      });
+      const current = copies[nextState - 1];
+      if (current && nextState < copies.length && current.getBoundingClientRect().top < dock - 2) {
+        nextState += 1;
+      }
+      setState((prev) => (prev === nextState ? prev : nextState));
+
+      const tracker = featureRefs.current[3];
+      const trackerCopy = copies[3];
+      if (tracker && trackerCopy && !reduce) {
+        const progress = stackedStageProgress(tracker, trackerCopy, dock);
+        const nextStage = Math.min(TRACKER_STAGES.length - 1, Math.floor(progress * TRACKER_STAGES.length));
+        setStageIndex((prev) => (prev === nextStage ? prev : nextStage));
+      }
+    };
+
+    // Publish the pinned window's height to CSS so the copy docks exactly
+    // below it, and the last copy's height so the window leaves the screen
+    // before that copy would slide under it.
+    const measure = () => {
+      const section = walkthroughRef.current;
+      if (!section) return;
+      if (!stacked.matches) {
+        section.style.removeProperty("--lp-sticky-h");
+        section.style.removeProperty("--lp-tail");
+        return;
+      }
+      const visual = visualRef.current;
+      const last = copyRefs.current[copyRefs.current.length - 1];
+      if (visual) section.style.setProperty("--lp-sticky-h", `${Math.ceil(visual.offsetHeight)}px`);
+      if (last) section.style.setProperty("--lp-tail", `${Math.ceil(last.offsetHeight)}px`);
+    };
+
     const onScroll = () => {
       if (!frame) frame = window.requestAnimationFrame(update);
     };
+    const onLayout = () => {
+      measure();
+      onScroll();
+    };
 
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(onLayout);
+    if (observer) {
+      if (visualRef.current) observer.observe(visualRef.current);
+      copyRefs.current.forEach((copy) => copy && observer.observe(copy));
+    }
+
+    measure();
     update();
     window.addEventListener("scroll", onScroll, { passive: true });
-    window.addEventListener("resize", onScroll);
+    window.addEventListener("resize", onLayout);
+    stacked.addEventListener("change", onLayout);
     return () => {
+      observer?.disconnect();
       window.removeEventListener("scroll", onScroll);
-      window.removeEventListener("resize", onScroll);
+      window.removeEventListener("resize", onLayout);
+      stacked.removeEventListener("change", onLayout);
       if (frame) window.cancelAnimationFrame(frame);
     };
   }, []);
+
 
   // Clicking a stage scrolls the page to the matching point in the tracker
   // feature, so the copy and the board stay in step.
@@ -125,6 +213,20 @@ function Landing() {
     const tracker = featureRefs.current[3];
     if (!tracker || prefersReducedMotion()) {
       setStageIndex(index);
+      return;
+    }
+    const trackerCopy = copyRefs.current[3];
+    if (trackerCopy && window.matchMedia("(max-width: 980px)").matches) {
+      // Inverse of stackedStageProgress: scroll until the tracker has moved
+      // the matching share of its docked span past the dock line.
+      const dock = stackedDockLine(visualRef.current);
+      const span = stackedDockSpan(tracker, trackerCopy);
+      const progress = (index + 0.5) / TRACKER_STAGES.length;
+      const targetTop = dock - paddingTop(tracker) - progress * span;
+      window.scrollTo({
+        top: Math.max(0, window.scrollY + tracker.getBoundingClientRect().top - targetTop),
+        behavior: "smooth",
+      });
       return;
     }
     const rect = tracker.getBoundingClientRect();
@@ -138,7 +240,7 @@ function Landing() {
 
   return (
     <main className="landing">
-      <section className="lp-walkthrough" aria-labelledby="landing-title">
+      <section className="lp-walkthrough" ref={walkthroughRef} aria-labelledby="landing-title">
         <div className="lp-walkthrough-grid">
           <div className="lp-hero-copy">
             <div className="landing-hero-content">
@@ -156,7 +258,7 @@ function Landing() {
             </div>
           </div>
 
-          <div className="lp-visual">
+          <div className="lp-visual" ref={visualRef}>
             <div className="lp-visual-sticky">
               <ProductShowcase
                 state={state}
@@ -176,14 +278,21 @@ function Landing() {
                   featureRefs.current[index] = node;
                 }}
                 className={`lp-feature${index === 3 ? " lp-feature-tracker" : ""}${
-                  state === index + 1 ? " is-active" : ""
+                  state === index + 1 ? " is-active" : state > index + 1 ? " is-past" : ""
                 }`}
                 aria-labelledby={`lp-feature-${index}`}
               >
-                <h2 className="lp-feature-title" id={`lp-feature-${index}`}>
-                  {feature.title}
-                </h2>
-                <p className="lp-feature-desc">{feature.body}</p>
+                <div
+                  className="lp-feature-copy"
+                  ref={(node) => {
+                    copyRefs.current[index] = node;
+                  }}
+                >
+                  <h2 className="lp-feature-title" id={`lp-feature-${index}`}>
+                    {feature.title}
+                  </h2>
+                  <p className="lp-feature-desc">{feature.body}</p>
+                </div>
               </article>
             ))}
           </div>
