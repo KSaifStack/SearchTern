@@ -113,7 +113,10 @@ function Jobs() {
   const [sortOpen, setSortOpen] = useState(false)
   const [roleOpen, setRoleOpen] = useState(false)
   const [filtersOpen, setFiltersOpen] = useState(false)
-  const [forYouOpen, setForYouOpen] = useState(false)
+  // /for-you (linked from match emails) redirects here with ?forYou=1. The
+  // drawer waits for the session to resolve, otherwise a signed-in visitor sees
+  // the sign-up prompt flash first.
+  const [forYouOpen, setForYouOpen] = useState(() => searchParams.get('forYou') === '1')
 
   // For You also lives here as a drawer: the same ranking the match
   // email uses, surfaced over the listings the user is already looking at.
@@ -125,7 +128,7 @@ function Jobs() {
 
   // Filter/sort settings are remembered: this browser's copy seeds the first
   // render, and a signed-in user's account copy replaces it (see below).
-  const { user } = useAuth()
+  const { user, loading: authLoading } = useAuth()
   const [initialFilters] = useState(loadLocalJobFilters)
   const [sortOrder, setSortOrder] = useState(initialFilters.sortOrder)
   const [categoryFilters, setCategoryFilters] = useState<string[]>(initialFilters.categoryFilters)
@@ -388,6 +391,17 @@ function Jobs() {
     setVisaSponsorOnly(false)
     setEmployeeBucket('')
     setPage(1)
+  }
+
+  function closeForYou() {
+    setForYouOpen(false)
+    // Drop the deep-link param so a refresh doesn't reopen the drawer.
+    if (!searchParams.has('forYou')) return
+    setSearchParams(prev => {
+      const next = new URLSearchParams(prev)
+      next.delete('forYou')
+      return next
+    }, { replace: true })
   }
 
 
@@ -913,8 +927,8 @@ function Jobs() {
       </section>
 
       <ForYouDrawer
-        opened={forYouOpen}
-        onClose={() => setForYouOpen(false)}
+        opened={forYouOpen && !authLoading}
+        onClose={closeForYou}
         matches={forYouMatches}
         loading={loading}
       />

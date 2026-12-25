@@ -10,6 +10,11 @@ Rules:
 - If a change is reverted, add a new entry saying so — don't delete the old one.
 
 ---
+## 2026-12-24 — /for-you email links open the For You drawer
+
+Match-email and unsubscribe-page links hit a Vercel 404 because `/for-you` had no rewrite, and the client redirect never opened the drawer. Added the rewrite, redirected to `/jobs?forYou=1`, and made Jobs open the drawer from that param and clear it on close. AI-assisted; verified with lint, tsc, build, backend tests, and local browser checks (signed in and out); not checked on a Vercel deployment.
+Files: `frontend/vercel.json`, `frontend/src/App.tsx`, `frontend/src/pages/Jobs.tsx`, `backend/test_foryou.py`, `pr.md`
+
 ## 2026-12-24 — Tracker columns no longer overlap on mid-width windows
 
 Between 641px and about 1240px the board's column wrappers shrank below the columns' 220px minimum, so columns drew over each other. Wrappers now share that minimum and the board scrolls sideways instead. AI-assisted; verified at 320–1440px and with the Agent hub open.
