@@ -126,8 +126,8 @@ function App() {
                                     }
                                 />
                                 <Route path="/resume" element={<Navigate to="/settings" replace />} />
-                                {/* For You became a drawer on the listings page. */}
-                                <Route path="/for-you" element={<Navigate to="/jobs" replace />} />
+                                {/* For You became a drawer on the listings page; match emails still link here. */}
+                                <Route path="/for-you" element={<Navigate to="/jobs?forYou=1" replace />} />
                                 <Route
                                     path="/auth"
                                     element={

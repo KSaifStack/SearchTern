@@ -3,6 +3,7 @@
 The database is faked: these tests assert the statements the code issues and how
 it reacts to their outcomes, not Postgres semantics. No network, no real mail.
 """
+import json
 import os
 import sys
 import unittest
@@ -13,7 +14,13 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).parent))
 os.environ.setdefault("API_KEY", "test-only")
 
+from fastapi.testclient import TestClient
+
+import api
 import foryou
+
+VERCEL_CONFIG = Path(__file__).parent.parent / "frontend" / "vercel.json"
+FOR_YOU_URL = f"{foryou.SITE_URL}/for-you"
 
 
 class FakeCursor:
@@ -90,7 +97,29 @@ class CadenceTests(unittest.TestCase):
         self.assertNotIn("today", subject.lower())
         self.assertNotIn("today", text.lower())
         self.assertIn("every 3 days", body)
-        self.assertIn("/for-you", body)
+
+
+class PreferenceLinkTests(unittest.TestCase):
+    """Emails and the unsubscribe page link to /for-you, so the site must serve it."""
+
+    def test_email_links_to_for_you(self):
+        _, text, body, _ = foryou.render_email(
+            [({"company": "Acme", "role": "SWE Intern", "location": "NYC", "link": "https://x"}, ["SWE"])],
+            "token",
+        )
+        self.assertIn(f"Change preferences: {FOR_YOU_URL}", text)
+        self.assertIn(f'href="{FOR_YOU_URL}"', body)
+
+    def test_unsubscribe_page_links_to_for_you(self):
+        with patch.object(foryou, "unsubscribe", return_value=True):
+            response = TestClient(api.app).get("/foryou/unsubscribe?token=tok")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(f"href='{FOR_YOU_URL}'", response.text)
+
+    def test_vercel_serves_the_app_at_for_you(self):
+        # Without a rewrite Vercel answers 404 before the React router runs.
+        rewrites = json.loads(VERCEL_CONFIG.read_text())["rewrites"]
+        self.assertIn({"source": "/for-you", "destination": "/index.html"}, rewrites)
 
 
 class ClaimTests(unittest.TestCase):
