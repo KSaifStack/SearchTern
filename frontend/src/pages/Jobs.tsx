@@ -42,6 +42,26 @@ interface Job {
   has_overview?: boolean
 }
 
+/** Isolated so the per-second countdown does not re-render the listings page
+ * (and its inputs, which PostHog session recording flagged as mutation spam). */
+function RefreshCountdown({ onRefresh }: { onRefresh: (jobs: Job[]) => void }) {
+  const [seconds, setSeconds] = useState(() => getSecondsUntilNextHour())
+  useEffect(() => {
+    const interval = setInterval(() => {
+      const remaining = getSecondsUntilNextHour()
+      if (remaining >= 3599) {
+        clearCache()
+        getRecent().then(res => { if (res.success) onRefresh(res.data) })
+      }
+      setSeconds(remaining)
+    }, 1000)
+    return () => clearInterval(interval)
+  }, [onRefresh])
+  const mm = String(Math.floor(seconds / 60)).padStart(2, '0')
+  const ss = String(seconds % 60).padStart(2, '0')
+  return <p className="result-count" style={{ margin: 0 }}>Refreshes in: {mm}:{ss}</p>
+}
+
 const STALE_DAYS = 21
 const RECENCY_OPTIONS = [
   { days: 0, label: 'Any time' },
@@ -109,12 +129,31 @@ function Jobs() {
   const [sources, setSources] = useState<{ name: string; type: string; season: string; count?: number; url?: string }[]>([])
   const [popoverOpened, setPopoverOpened] = useState(false)
   const [sourcePage, setSourcePage] = useState(1)
-  const [refreshCountdown, setRefreshCountdown] = useState(() => getSecondsUntilNextHour())
   const debounceRef = useRef<number | undefined>(undefined)
   const [searchText, setSearchText] = useState(initialQuery)
   const [sortOpen, setSortOpen] = useState(false)
   const [roleOpen, setRoleOpen] = useState(false)
   const [filtersOpen, setFiltersOpen] = useState(false)
+  const filtersBtnRef = useRef<HTMLButtonElement>(null)
+  // The filter Selects portal their dropdowns out of the Popover, so the
+  // Popover's own outside-click check would close on an option click. Close on
+  // outside presses here instead, treating those dropdowns as inside.
+  useEffect(() => {
+    if (!filtersOpen) return
+    const onOutsidePress = (event: MouseEvent | TouchEvent) => {
+      const target = event.target
+      if (!(target instanceof Element)) return
+      if (target.closest('.filters-popover, .mantine-Select-dropdown')) return
+      if (filtersBtnRef.current?.contains(target)) return
+      setFiltersOpen(false)
+    }
+    document.addEventListener('mousedown', onOutsidePress)
+    document.addEventListener('touchstart', onOutsidePress)
+    return () => {
+      document.removeEventListener('mousedown', onOutsidePress)
+      document.removeEventListener('touchstart', onOutsidePress)
+    }
+  }, [filtersOpen])
   // /for-you (linked from match emails) redirects here with ?forYou=1. The
   // drawer waits for the session to resolve, otherwise a signed-in visitor sees
   // the sign-up prompt flash first. The URL is the single source of truth so a
@@ -254,20 +293,6 @@ function Jobs() {
       if (res.success) setAllJobs(res.data)
       setLoading(false)
     })
-  }, [])
-
-  useEffect(() => {
-    const interval = setInterval(() => {
-      const remaining = getSecondsUntilNextHour()
-      if (remaining >= 3599) {
-        clearCache()
-        getRecent().then(res => {
-          if (res.success) setAllJobs(res.data)
-        })
-      }
-      setRefreshCountdown(remaining)
-    }, 1000)
-    return () => clearInterval(interval)
   }, [])
 
   const parsedLocations = useMemo(() => {
@@ -694,7 +719,7 @@ function Jobs() {
         )}
         <div className="jobs-status-row">
           <div className="jobs-status-summary">
-            <p className="result-count" style={{ margin: 0 }}>Refreshes in: {String(Math.floor(refreshCountdown / 60)).padStart(2, '0')}:{String(refreshCountdown % 60).padStart(2, '0')}</p>
+            <RefreshCountdown onRefresh={setAllJobs} />
             <p className="result-count jobs-mobile-result-count">
               {loading ? 'Loading...' : `${filtered.length.toLocaleString()} listings found`}
             </p>
@@ -793,7 +818,7 @@ function Jobs() {
               )}
             </button>
 
-            <Popover opened={sortOpen} onChange={setSortOpen} width={180} position="bottom-end" withArrow shadow="md">
+            <Popover opened={sortOpen} onChange={setSortOpen} width={180} position="bottom-end" withArrow shadow="md" middlewares={{ size: true }} classNames={{ dropdown: 'jobs-popover' }}>
               <Popover.Target>
                 <button className="sort_btn" onClick={() => setSortOpen(o => !o)}>
                   <span aria-hidden="true">⇅</span>
@@ -817,7 +842,7 @@ function Jobs() {
               </Popover.Dropdown>
             </Popover>
 
-            <Popover opened={roleOpen} onChange={setRoleOpen} width={200} position="bottom-end" withArrow shadow="md">
+            <Popover opened={roleOpen} onChange={setRoleOpen} width={200} position="bottom-end" withArrow shadow="md" middlewares={{ size: true }} classNames={{ dropdown: 'jobs-popover' }}>
               <Popover.Target>
                 <button className="sort_btn" onClick={() => setRoleOpen(o => !o)} title="Filter by role category">
                   Roles
@@ -849,9 +874,9 @@ function Jobs() {
               </Popover.Dropdown>
             </Popover>
 
-            <Popover opened={filtersOpen} onChange={setFiltersOpen} width={300} position="bottom-end" withArrow shadow="md">
+            <Popover opened={filtersOpen} onChange={setFiltersOpen} closeOnClickOutside={false} width={320} position="bottom-end" withArrow shadow="md" middlewares={{ size: true }} classNames={{ dropdown: 'filters-popover' }}>
               <Popover.Target>
-                <button className="sort_btn" onClick={() => setFiltersOpen(o => !o)}>
+                <button ref={filtersBtnRef} className="sort_btn" onClick={() => setFiltersOpen(o => !o)}>
                   <FunnelSimple size={16} weight="bold" />
                   Filters
                   {activeFilterCount > 0 && (
@@ -862,10 +887,14 @@ function Jobs() {
                 </button>
               </Popover.Target>
               <Popover.Dropdown>
+                <div className="filters-sheet-head">
+                  <span className="filters-sheet-title">Filters</span>
+                  <button type="button" className="filters-sheet-done" onClick={() => setFiltersOpen(false)}>Done</button>
+                </div>
                 <div className="filters-panel">
                   <div className="filters-section">
                     <span className="filters-section-label">Date posted</span>
-                    <div className="filter-option-list">
+                    <div className="filter-option-list filter-option-grid">
                       {RECENCY_OPTIONS.map(opt => (
                         <label key={opt.days} className="filter-option">
                           <input
@@ -877,35 +906,37 @@ function Jobs() {
                           {opt.label}
                         </label>
                       ))}
-                      <label className="filter-option">
-                        <input
-                          type="checkbox"
-                          checked={hideStale}
-                          onChange={() => {
-                            setHideStale(!hideStale)
-                            setPage(1)
-                          }}
-                        />
-                        Hide likely-filled ({STALE_DAYS}+ days)
-                      </label>
                     </div>
+                    <label className="filter-option">
+                      <input
+                        type="checkbox"
+                        checked={hideStale}
+                        onChange={() => {
+                          setHideStale(!hideStale)
+                          setPage(1)
+                        }}
+                      />
+                      Hide likely-filled ({STALE_DAYS}+ days)
+                    </label>
                   </div>
 
                   <div className="filters-section">
                     <span className="filters-section-label">Type</span>
-                    {JOB_TYPE_OPTIONS.map(t => (
-                      <label key={t.key} className="filter-option">
-                        <input
-                          type="checkbox"
-                          checked={typeFilters[t.key]}
-                          onChange={() => {
-                            setTypeFilters(prev => ({ ...prev, [t.key]: !prev[t.key] }))
-                            setPage(1)
-                          }}
-                        />
-                        {t.label}
-                      </label>
-                    ))}
+                    <div className="filter-option-list filter-option-grid">
+                      {JOB_TYPE_OPTIONS.map(t => (
+                        <label key={t.key} className="filter-option">
+                          <input
+                            type="checkbox"
+                            checked={typeFilters[t.key]}
+                            onChange={() => {
+                              setTypeFilters(prev => ({ ...prev, [t.key]: !prev[t.key] }))
+                              setPage(1)
+                            }}
+                          />
+                          {t.label}
+                        </label>
+                      ))}
+                    </div>
                   </div>
 
                   <div className="filters-section">
@@ -918,8 +949,7 @@ function Jobs() {
                       data={countryOptions.map(o => ({ value: o.name, label: `${o.name} (${o.count})` }))}
                       value={countryFilter || null}
                       onChange={val => { setCountryFilter(val || ''); setStateFilter(''); setPage(1) }}
-                      maxDropdownHeight={220}
-                      comboboxProps={{ withinPortal: false }}
+                      maxDropdownHeight={180}
                     />
                     {countryFilter === 'United States' && (
                       <Select
@@ -930,31 +960,32 @@ function Jobs() {
                         data={stateOptions.map(s => ({ value: s, label: `${US_STATES[s] || s} (${s})` }))}
                         value={stateFilter || null}
                         onChange={val => { setStateFilter(val || ''); setPage(1) }}
-                        maxDropdownHeight={220}
-                        comboboxProps={{ withinPortal: false }}
+                        maxDropdownHeight={180}
                       />
                     )}
                   </div>
 
                   <div className="filters-section">
                     <span className="filters-section-label">Company</span>
-                    <label className="filter-option">
-                      <input
-                        type="checkbox"
-                        checked={faangOnly}
-                        onChange={() => { setFaangOnly(!faangOnly); setPage(1) }}
-                      />
-                      FAANG+ only
-                    </label>
-                    <label className="filter-option">
-                      <input
-                        type="checkbox"
-                        checked={visaSponsorActive}
-                        disabled={visaSponsorDataMissing}
-                        onChange={() => { setVisaSponsorOnly(!visaSponsorOnly); setPage(1) }}
-                      />
-                      H-1B sponsor history
-                    </label>
+                    <div className="filter-option-list filter-option-grid">
+                      <label className="filter-option">
+                        <input
+                          type="checkbox"
+                          checked={faangOnly}
+                          onChange={() => { setFaangOnly(!faangOnly); setPage(1) }}
+                        />
+                        FAANG+ only
+                      </label>
+                      <label className="filter-option">
+                        <input
+                          type="checkbox"
+                          checked={visaSponsorActive}
+                          disabled={visaSponsorDataMissing}
+                          onChange={() => { setVisaSponsorOnly(!visaSponsorOnly); setPage(1) }}
+                        />
+                        H-1B sponsor history
+                      </label>
+                    </div>
                     {visaSponsorDataMissing && (
                       <span role="status" className="filter-note">
                         Sponsorship data isn't in this listings feed, so this filter is unavailable right now.
@@ -967,8 +998,7 @@ function Jobs() {
                       data={EMPLOYEE_BUCKETS.map(b => ({ value: b.label, label: b.label }))}
                       value={employeeBucket || null}
                       onChange={val => { setEmployeeBucket(val || ''); setPage(1) }}
-                      maxDropdownHeight={220}
-                      comboboxProps={{ withinPortal: false }}
+                      maxDropdownHeight={180}
                     />
                   </div>
 

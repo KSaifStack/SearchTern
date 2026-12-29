@@ -54,7 +54,6 @@ export default function ForYouOnboarding({ initial, defaultEmail, onClose, onSav
       ...p,
       email: p.email.trim() || defaultEmail,
       college: p.college.trim(),
-      phone: p.phone.trim(),
       linkedin: p.linkedin.trim(),
       completedAt: p.completedAt || new Date().toISOString(),
     })

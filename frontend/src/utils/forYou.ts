@@ -6,8 +6,8 @@ import { supabase } from '../lib/supabase'
  * optional 3-day match email.
  *
  * Like jobFilterPrefs, guests keep it in localStorage and signed-in users also
- * get a copy in Supabase user_metadata. Only the matching fields (never phone,
- * links or the resume) are sent to the backend for the email digest.
+ * get a copy in Supabase user_metadata. Only the matching fields (never links
+ * or the resume) are sent to the backend for the email digest.
  *
  * The matching tables and scoring below are mirrored in backend/foryou.py.
  * Keep the two in sync so the email picks what the page shows first.
@@ -26,7 +26,6 @@ export interface ForYouProfile {
   roles: string[]
   jobTypes: string[]
   email: string
-  phone: string
   linkedin: string
   links: string[]
   workAuth: WorkAuth
@@ -45,7 +44,6 @@ export const EMPTY_PROFILE: ForYouProfile = {
   roles: [],
   jobTypes: [],
   email: '',
-  phone: '',
   linkedin: '',
   links: [],
   workAuth: '',
@@ -166,7 +164,6 @@ function sanitize(raw: unknown): ForYouProfile | null {
     roles: strList(r.roles, new Set(ROLE_OPTIONS.map(o => o.value))),
     jobTypes: strList(r.jobTypes, new Set(JOB_TYPE_OPTIONS.map(o => o.value))),
     email: str(r.email),
-    phone: str(r.phone),
     linkedin: str(r.linkedin),
     links: strList(r.links),
     workAuth: WORK_AUTH_OPTIONS.some(o => o.value === auth) ? auth : '',
@@ -178,7 +175,14 @@ function sanitize(raw: unknown): ForYouProfile | null {
 
 export function loadLocalProfile(): ForYouProfile | null {
   try {
-    return sanitize(JSON.parse(localStorage.getItem(LS_KEY) || 'null'))
+    const raw = JSON.parse(localStorage.getItem(LS_KEY) || 'null')
+    const p = sanitize(raw)
+    // Scrub legacy copies without touching the owner marker: an unowned copy
+    // must stay claimable by the first account that signs in.
+    if (p && raw && typeof raw === 'object' && 'phone' in raw) {
+      try { localStorage.setItem(LS_KEY, JSON.stringify(p)) } catch { /* ignore */ }
+    }
+    return p
   } catch {
     return null
   }

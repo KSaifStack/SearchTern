@@ -197,10 +197,31 @@
   font-size: 13px;
 }
 
+/* Other listings popovers: never taller or wider than the viewport. */
+.jobs-popover {
+  max-width: calc(100vw - 16px);
+  max-height: min(60dvh, 420px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* Filters popover: bounded height with its own scroll, and a compact
+   two-column layout so most screens show every group without scrolling. */
+.filters-popover {
+  width: min(340px, calc(100vw - 16px));
+  max-width: calc(100vw - 16px);
+  max-height: min(70dvh, 560px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 12px;
+}
+
+.filters-sheet-head { display: none; }
+
 .filters-section {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 3px;
   margin-top: 8px;
   padding-top: 8px;
   border-top: 1px solid var(--border-color, rgba(128, 128, 128, 0.2));
@@ -213,9 +234,41 @@
 }
 
 .filters-section-label {
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
   color: var(--text-slate);
+}
+
+.filters-popover .filter-option {
+  padding: 2px 0;
+  font-size: 12.5px;
+  gap: 6px;
+}
+
+.filter-option-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2px 10px;
+}
+
+.filter-option-grid .filter-option {
+  min-width: 0;
+}
+
+.filters-popover .filter-option span,
+.filters-popover .filter-option-grid .filter-option {
+  overflow-wrap: anywhere;
+}
+
+.filters-popover .mantine-Select-root {
+  margin-top: 4px;
+}
+
+.filters-popover .btn-clear {
+  margin-top: 10px;
+  padding: 8px 12px;
 }
 
 .filters-count {
@@ -715,6 +768,61 @@
 
   .results-controls .sort_btn {
     min-height: 44px;
+  }
+
+  /* On phones the filters open as a compact bottom sheet, so they can never
+     be pushed off the top or side of the screen. */
+  .filters-popover {
+    position: fixed !important;
+    left: 8px !important;
+    right: 8px !important;
+    top: auto !important;
+    bottom: max(8px, env(safe-area-inset-bottom)) !important;
+    width: auto !important;
+    max-width: none !important;
+    max-height: min(76dvh, 640px) !important;
+    padding: 0 14px 14px;
+    border-radius: 14px;
+    transform: none !important;
+  }
+
+  .filters-popover .mantine-Popover-arrow { display: none; }
+
+  .filters-sheet-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    margin: 0 -14px 2px;
+    padding: 12px 14px 8px;
+    background: var(--mantine-color-body, var(--feature-color));
+    border-bottom: 1px solid var(--border-slate);
+  }
+
+  .filters-sheet-title {
+    font-size: 15px;
+    font-weight: 700;
+    color: var(--text-dark);
+  }
+
+  .filters-sheet-done {
+    margin: 0;
+    padding: 6px 14px;
+    border: 0;
+    border-radius: 999px;
+    background: var(--button-color);
+    color: #fff;
+    font: inherit;
+    font-size: 13px;
+    font-weight: 600;
+    min-height: 36px;
+  }
+
+  .filters-popover .filter-option {
+    padding: 5px 0;
+    font-size: 13px;
   }
 
   .search-input {

@@ -190,13 +190,34 @@
 .foryou-btn svg { color: var(--accent-color); }
 .foryou-btn-on { border-color: var(--accent-color); }
 
-.fy-drawer { background: var(--feature-color); }
-/* Sticky and opaque: the match list scrolls underneath it, so a transparent
-   header let rows run into the title. */
+/* One touch-friendly scroll area: the header stays fixed and the body owns
+   scrolling. Mantine makes the whole content element the scroller, which on
+   mobile let touch scrolls chain to the locked page behind it and hid the
+   last rows under the browser toolbar. */
+.fy-drawer {
+    display: flex;
+    flex-direction: column;
+    height: 100dvh;
+    max-height: 100dvh;
+    overflow: hidden;
+    overscroll-behavior: contain;
+    background: var(--feature-color);
+}
 .fy-drawer-header {
-    position: sticky; top: 0; z-index: 2;
+    flex: 0 0 auto;
+    position: relative;
     background: var(--feature-color);
     border-bottom: 1px solid var(--border-slate);
+}
+.fy-drawer-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
+    touch-action: pan-y;
+    padding-bottom: calc(16px + env(safe-area-inset-bottom));
 }
 .fy-drawer-title {
     display: flex; align-items: center; gap: 8px;
