@@ -98,7 +98,7 @@ export default function ForYouOnboarding({ initial, defaultEmail, onClose, onSav
     <Modal
       opened
       onClose={onClose}
-      size="lg"
+      size="xl"
       centered
       title={<span className="fy-modal-title">{initial ? 'Edit your For You profile' : 'Set up your feed'}</span>}
       closeOnClickOutside={false}
@@ -183,7 +183,7 @@ export default function ForYouOnboarding({ initial, defaultEmail, onClose, onSav
         </div>
       </div>
 
-      <Group justify="space-between" mt="lg">
+      <Group justify="space-between" className="fy-modal-footer">
         <Button variant="subtle" color="gray" onClick={onClose}>
           {initial ? 'Cancel' : 'Maybe later'}
         </Button>

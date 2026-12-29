@@ -10,6 +10,11 @@ Rules:
 - If a change is reverted, add a new entry saying so — don't delete the old one.
 
 ---
+## 2026-12-29 — Onboarding modal no longer clips and keeps its buttons visible
+
+The "Set up your feed" modal overflowed and cut off fields and buttons at some widths or text sizes, and its action row sat below the fold. It now uses a wider layout, lets the old stepper wrap instead of clip, adds compact spacing, and pins the action row to the bottom. AI-assisted; verified with a local component harness at desktop, tablet, and mobile sizes in light and dark themes.
+Files: `frontend/src/components/ForYouOnboarding.tsx`, `frontend/src/styles/ForYou.css`, `pr.md`
+
 ## 2026-12-29 — Removed the "SearchTern has expanded" notice
 
 The one-time "has expanded" modal still appeared for returning accounts. Removed the notice component, its styles and its mount in App.

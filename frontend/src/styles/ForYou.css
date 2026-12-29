@@ -1,20 +1,34 @@
 /* ── Onboarding modal ─────────────────────────────────────── */
+.fy-modal { overflow-x: hidden; }
+.fy-modal .mantine-Modal-body { min-width: 0; }
 .fy-modal-title { font-size: 18px; font-weight: 700; color: var(--text-dark); }
-.fy-modal-sub { margin: 0 0 18px; font-size: 14px; color: var(--text-muted); line-height: 1.5; }
-/* Five short labels on one row; the modal is ~570px wide, so the steps must
-   not wrap and the separators stay tight. */
-.fy-stepper .mantine-Stepper-steps { flex-wrap: nowrap; gap: 0 4px; }
+.fy-modal-sub { margin: 0 0 14px; font-size: 14px; color: var(--text-muted); line-height: 1.5; }
+/* Let the stepper steps wrap instead of overflowing the modal at any width or
+   text size; separators are dropped once the steps wrap. */
+.fy-stepper .mantine-Stepper-steps { flex-wrap: wrap; gap: 0 4px; row-gap: 8px; }
+.fy-stepper .mantine-Stepper-step { min-width: 0; }
 .fy-stepper .mantine-Stepper-stepLabel { font-size: 12px; }
 .fy-stepper .mantine-Stepper-separator { margin: 0 3px; min-width: 8px; }
-.fy-step { display: flex; flex-direction: column; gap: 16px; padding-top: 8px; min-height: 220px; }
-.fy-label { font-size: 14px; font-weight: 500; margin-bottom: 8px; color: var(--text-dark); }
-.fy-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.fy-step { display: flex; flex-direction: column; gap: 12px; padding-top: 4px; min-height: 0; }
+.fy-step > * { min-width: 0; }
+.fy-label { font-size: 14px; font-weight: 500; margin-bottom: 6px; color: var(--text-dark); }
+.fy-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .fy-error { color: var(--mantine-color-error); font-size: 12px; margin-top: 6px; }
 .fy-digest-card {
     border: 1px solid var(--border-slate);
     border-radius: 10px;
-    padding: 18px;
+    padding: 14px 16px;
     background: var(--page-bg);
+}
+/* Keep the save buttons visible without scrolling the modal. */
+.fy-modal-footer {
+    position: sticky;
+    bottom: 0;
+    z-index: 1;
+    margin: 14px -16px -16px;
+    padding: 12px 16px 16px;
+    background: var(--mantine-color-body);
+    border-top: 1px solid var(--border-slate);
 }
 
 /* ── Global button skin reset ──────────────────────────────
@@ -196,11 +210,13 @@
 .fy-drawer .fy-tools { margin-top: 12px; }
 .fy-drawer .fy-email { max-width: none; }
 
-@media (max-width: 560px) {
+@media (max-width: 760px) {
     /* Wrapped rows leave a dangling connector at the end of each row, so drop
-       the separators once the steps stack. */
-    .fy-stepper .mantine-Stepper-steps { flex-wrap: wrap; row-gap: 10px; }
+       the separators once the five steps may wrap. */
     .fy-stepper .mantine-Stepper-separator { display: none; }
+}
+
+@media (max-width: 560px) {
     .fy-row { grid-template-columns: 28px minmax(0, 1fr); }
     .fy-row-actions { grid-column: 2; }
 }
