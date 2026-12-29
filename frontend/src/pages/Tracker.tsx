@@ -339,7 +339,7 @@ function Tracker() {
                             )
                         ) : (
                             <Link
-                                to={`/auth?tab=signup&next=${encodeURIComponent('/jobs')}`}
+                                to={`/auth?tab=signup&next=${encodeURIComponent('/jobs?forYou=1')}`}
                                 className="tracker-cta-secondary"
                                 onClick={() => captureEvent('empty_tracker_cta_clicked', { cta: 'signup_foryou' })}
                             >

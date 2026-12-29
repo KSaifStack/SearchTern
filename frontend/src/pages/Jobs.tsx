@@ -11,6 +11,7 @@ import { useTracker } from "../components/useTracker"
 import { useAuth } from "../components/useAuth"
 import { makeJobFingerprint } from "../utils/jobFingerprint"
 import { captureEvent } from "../lib/posthog"
+import { nudgeApplied } from "../utils/applyNudge"
 import {
   DEFAULT_JOB_FILTERS, loadLocalJobFilters, saveLocalJobFilters, accountJobFilters, saveAccountJobFilters,
   sameJobFilters, localJobFiltersOwner,
@@ -116,8 +117,16 @@ function Jobs() {
   const [filtersOpen, setFiltersOpen] = useState(false)
   // /for-you (linked from match emails) redirects here with ?forYou=1. The
   // drawer waits for the session to resolve, otherwise a signed-in visitor sees
-  // the sign-up prompt flash first.
-  const [forYouOpen, setForYouOpen] = useState(() => searchParams.get('forYou') === '1')
+  // the sign-up prompt flash first. The URL is the single source of truth so a
+  // deep link that arrives while this page is mounted still opens the drawer.
+  const forYouOpen = searchParams.get('forYou') === '1'
+  function openForYou() {
+    setSearchParams(prev => {
+      const next = new URLSearchParams(prev)
+      next.set('forYou', '1')
+      return next
+    }, { replace: true })
+  }
 
   // For You also lives here as a drawer: the same ranking the match
   // email uses, surfaced over the listings the user is already looking at.
@@ -130,6 +139,20 @@ function Jobs() {
   // Filter/sort settings are remembered: this browser's copy seeds the first
   // render, and a signed-in user's account copy replaces it (see below).
   const { user, loading: authLoading } = useAuth()
+
+  // ?forYou=1 can arrive while Jobs is already mounted (e.g. after onboarding
+  // saves). Keep the drawer in sync, and open onboarding straight away for a
+  // signed-in visitor with no profile instead of making them click twice.
+  const autoOpenedForYou = useRef(false)
+  useEffect(() => {
+    if (!forYouOpen) {
+      autoOpenedForYou.current = false
+      return
+    }
+    if (authLoading || !user || forYouProfile || autoOpenedForYou.current) return
+    autoOpenedForYou.current = true
+    openOnboarding()
+  }, [forYouOpen, authLoading, user, forYouProfile, openOnboarding])
   const [initialFilters] = useState(loadLocalJobFilters)
   const [sortOrder, setSortOrder] = useState(initialFilters.sortOrder)
   const [categoryFilters, setCategoryFilters] = useState<string[]>(initialFilters.categoryFilters)
@@ -396,7 +419,6 @@ function Jobs() {
   }
 
   function closeForYou() {
-    setForYouOpen(false)
     // Drop the deep-link param so a refresh doesn't reopen the drawer.
     if (!searchParams.has('forYou')) return
     setSearchParams(prev => {
@@ -495,7 +517,10 @@ function Jobs() {
                   target="_blank"
                   rel="noopener noreferrer"
                   className="apply-link job-list-role"
-                  onClick={() => captureEvent("job_apply_clicked", { surface: "jobs_list" })}
+                  onClick={() => {
+                    captureEvent("job_apply_clicked", { surface: "jobs_list" })
+                    nudgeApplied(job, isJobTracked(job.company, job.role, job.location), addJob, 'jobs_list')
+                  }}
                   title={`${job.role} — apply at ${job.company}`}
                 >
                   {job.role}
@@ -538,7 +563,10 @@ function Jobs() {
                 target="_blank"
                 rel="noopener noreferrer"
                 className="apply-link job-card-role"
-                onClick={() => captureEvent("job_apply_clicked", { surface: "jobs_tiles" })}
+                onClick={() => {
+                  captureEvent("job_apply_clicked", { surface: "jobs_tiles" })
+                  nudgeApplied(job, isJobTracked(job.company, job.role, job.location), addJob, 'jobs_tiles')
+                }}
                 title={`Apply at ${job.company} — opens the employer's site`}
               >
                 {job.role}
@@ -591,7 +619,10 @@ function Jobs() {
                   target="_blank"
                   rel="noreferrer"
                   className="inline-job-detail-apply"
-                  onClick={() => captureEvent("job_apply_clicked", { surface: "jobs_tiles" })}
+                  onClick={() => {
+                    captureEvent("job_apply_clicked", { surface: "jobs_tiles" })
+                    nudgeApplied(job, isJobTracked(job.company, job.role, job.location), addJob, 'jobs_tiles')
+                  }}
                 >
                   Apply <ArrowSquareOut size={14} weight="bold" />
                 </a>
@@ -621,9 +652,9 @@ function Jobs() {
                 <strong>{!user || !forYouProfile ? "Get matched roles" : "Get your matches by email"}</strong>
                 <span>
                   {!user
-                    ? "Create a free account and answer a few questions to rank listings for you, with optional match emails."
+                    ? "Create a free account and pick your roles and locations to rank listings for you, with optional match emails."
                     : !forYouProfile
-                      ? "Answer a few questions and every listing gets ranked against your school, interests, and work authorization."
+                      ? "Pick your roles, job types, and locations to rank every listing for you — about 15 seconds."
                       : "Turn on match emails to get your best matches every few days."}
                 </span>
               </div>
@@ -653,7 +684,7 @@ function Jobs() {
                 className="fy-callout-btn"
                 onClick={() => {
                   captureEvent("foryou_callout_clicked", { action: "email_settings" })
-                  setForYouOpen(true)
+                  openForYou()
                 }}
               >
                 Turn on match emails
@@ -749,7 +780,7 @@ function Jobs() {
               className={`sort_btn foryou-btn${forYouProfile ? ' foryou-btn-on' : ''}`}
               onClick={() => {
                 captureEvent("foryou_opened", { signed_in: Boolean(user) })
-                setForYouOpen(true)
+                openForYou()
               }}
               title="Listings ranked against your For You preferences"
             >

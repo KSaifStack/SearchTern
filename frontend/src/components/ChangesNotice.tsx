@@ -11,6 +11,15 @@ function changesKey(userId: string | undefined): string {
     return `searchtern_changes_notice_v3_${userId || "anon"}`
 }
 
+// Accounts created after the move to searchtern.net do not need the old-site
+// announcement; showing it to every new signup was a full-screen interruption.
+const NOTICE_MAX_ACCOUNT_CREATED = Date.parse("2026-12-12T00:00:00Z")
+
+function isExistingAccount(createdAt: string | undefined): boolean {
+    const created = Date.parse(createdAt ?? "")
+    return Number.isFinite(created) && created < NOTICE_MAX_ACCOUNT_CREATED
+}
+
 export default function ChangesNotice() {
     const { user, loading } = useAuth()
     const [open, setOpen] = useState(false)
@@ -20,6 +29,7 @@ export default function ChangesNotice() {
         // Signed-out preview in dev; prod only shows this to returning users.
         const preview = import.meta.env.DEV && !user
         if (!user && !preview) return
+        if (user && !isExistingAccount(user.created_at)) return
 
         const key = changesKey(user?.id)
         try {

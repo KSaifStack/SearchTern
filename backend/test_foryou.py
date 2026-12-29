@@ -82,8 +82,9 @@ SMTP_ENV = {
 
 
 class CadenceTests(unittest.TestCase):
-    def test_user_is_due_every_72_hours(self):
-        self.assertEqual(foryou._RESEND_AFTER, "72 hours")
+    def test_interval_is_just_under_72_hours_for_a_daily_cron(self):
+        # 68h avoids a 4-day gap when the daily 14:20 UTC run lands minutes early.
+        self.assertEqual(foryou._RESEND_AFTER, "68 hours")
 
     def test_due_query_uses_the_interval(self):
         self.assertIn("last_sent_at < now() - %s::interval", foryou._DUE_SQL)
@@ -107,8 +108,16 @@ class PreferenceLinkTests(unittest.TestCase):
             [({"company": "Acme", "role": "SWE Intern", "location": "NYC", "link": "https://x"}, ["SWE"])],
             "token",
         )
-        self.assertIn(f"Change preferences: {FOR_YOU_URL}", text)
-        self.assertIn(f'href="{FOR_YOU_URL}"', body)
+        self.assertIn(f"Change preferences: {FOR_YOU_URL}?", text)
+        self.assertIn(f'href="{FOR_YOU_URL}?', body)
+
+    def test_email_links_carry_utm_and_rfc8058_header(self):
+        _, text, body, _ = foryou.render_email(
+            [({"id": 42, "company": "Acme", "role": "SWE Intern", "location": "NYC", "link": "https://x"}, ["SWE"])],
+            "token",
+        )
+        self.assertIn(f"{foryou.SITE_URL}/jobs/42?utm_source=searchtern_email", text)
+        self.assertIn("utm_medium=email", body)
 
     def test_unsubscribe_page_links_to_for_you(self):
         with patch.object(foryou, "unsubscribe", return_value=True):
@@ -422,6 +431,7 @@ class SmtpTests(unittest.TestCase):
         self.assertEqual(msg["To"], "a@example.com")
         self.assertEqual(msg["Subject"], "Subject")
         self.assertEqual(msg["List-Unsubscribe"], "<https://unsub>")
+        self.assertEqual(msg["List-Unsubscribe-Post"], "List-Unsubscribe=One-Click")
         self.assertEqual(sink["host"], "smtp.example.com")
         self.assertEqual(sink["port"], 587)
         self.assertTrue(sink["tls"])

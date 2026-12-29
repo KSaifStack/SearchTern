@@ -7,6 +7,7 @@ import { pullJob, pullCount, pullCompany, type Job } from "../api/internships"
 import { usePageMeta } from "../utils/seo"
 import { useAuth } from "../components/useAuth"
 import { captureEvent } from "../lib/posthog"
+import { nudgeApplied } from "../utils/applyNudge"
 import { useTracker } from "../components/useTracker"
 import { matchCompanyMeta, type CompanyMatch } from "../utils/companyMeta"
 import { activeResumeText, getLocalResumes } from "../services/resumeStorage"
@@ -251,7 +252,10 @@ function JobDetail() {
 
             <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
                 <a href={job.link} target="_blank" rel="noreferrer" className="home-card-link"
-                    onClick={() => captureEvent('job_apply_clicked', { surface: 'job_detail' })}
+                    onClick={() => {
+                        captureEvent('job_apply_clicked', { surface: 'job_detail' })
+                        nudgeApplied(job, isJobTracked(job.company, job.role, job.location ?? ''), addJob, 'job_detail')
+                    }}
                     style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '12px 24px', background: 'var(--button-color)', color: '#fff', borderRadius: 6, fontWeight: 700 }}>
                     Apply on employer site <ArrowUpRight size={18} weight="bold" />
                 </a>

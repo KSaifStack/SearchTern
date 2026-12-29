@@ -222,10 +222,14 @@ export function accountProfile(user: User): ForYouProfile | null {
   return sanitize(user.user_metadata?.[META_KEY])
 }
 
-export async function saveAccountProfile(p: ForYouProfile): Promise<void> {
-  if (!supabase) return
+export async function saveAccountProfile(p: ForYouProfile): Promise<{ ok: true } | { ok: false; error: string }> {
+  if (!supabase) return { ok: true }
   const { error } = await supabase.auth.updateUser({ data: { [META_KEY]: p } })
-  if (error) console.error('Error saving For You profile to account:', error)
+  if (error) {
+    console.error('Error saving For You profile to account:', error)
+    return { ok: false, error: 'Could not save your profile to your account.' }
+  }
+  return { ok: true }
 }
 
 export function onboardingDismissed(): boolean {
@@ -335,9 +339,13 @@ export function rankJobs<J extends MatchableJob>(jobs: J[], p: ForYouProfile, li
     const m = scoreJob(job, p)
     if (m) out.push(m)
   }
+  const daysOf = (job: J) => {
+    const d = parseFloat(String(job.date))
+    return Number.isFinite(d) ? d : 9999
+  }
   out.sort((a, b) =>
     b.score - a.score ||
-    parseFloat(String(a.job.date)) - parseFloat(String(b.job.date))
+    daysOf(a.job) - daysOf(b.job)
   )
   return out.slice(0, limit)
 }

@@ -18,6 +18,7 @@ import re
 import secrets
 import smtplib
 from datetime import datetime, timezone
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from email.message import EmailMessage
 from threading import Lock
 from time import time
@@ -40,9 +41,10 @@ SITE_URL = (os.environ.get("PUBLIC_SITE_URL") or "https://searchtern.net").rstri
 API_URL = (os.environ.get("PUBLIC_API_URL") or "https://api.searchtern.net").rstrip("/")
 
 # A user is due again once this long has passed. Three days, not one: a daily
-# send rarely had more than one or two unsent matches in it, and the shorter
-# window also raised the volume past what a small email plan allows.
-_RESEND_AFTER = os.environ.get("DIGEST_INTERVAL") or "72 hours"
+# send rarely had more than one or two unsent matches in it. 68 hours (not 72)
+# keeps the daily 14:20 UTC run from skipping a day when the last send landed a
+# few minutes earlier, which turned a 3-day cadence into a 4-day one.
+_RESEND_AFTER = os.environ.get("DIGEST_INTERVAL") or "68 hours"
 
 # Send and claim rows older than this are pruned on each run. Listings are only
 # ingested while they are under 90 days old, so a `foryou_sent` row that old can
@@ -391,14 +393,34 @@ def _redact(text):
     return re.sub(r"(?i)\b(pass(?:word|wd)?)\s*[=:]\s*\S+", r"\1=***", text)
 
 
+# Marks visits that came from a match email so PostHog can attribute returns.
+_UTM = "utm_source=searchtern_email&utm_medium=email&utm_campaign=foryou_digest"
+
+
+def _with_utm(url):
+    if not url:
+        return url
+    parts = urlsplit(url)
+    query = parse_qsl(parts.query, keep_blank_values=True)
+    present = {k for k, _ in query}
+    for pair in _UTM.split("&"):
+        key, value = pair.split("=", 1)
+        if key not in present:
+            query.append((key, value))
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment))
+
+
 def _job_url(job):
-    return f"{SITE_URL}/jobs/{job.get('id')}" if job.get("id") else job.get("link")
+    if job.get("id"):
+        return _with_utm(f"{SITE_URL}/jobs/{job.get('id')}")
+    return _with_utm(job.get("link"))
 
 
 def render_email(matches, unsubscribe_token):
     """One email listing every match the user asked for, best first."""
     e = html.escape
     unsub_url = f"{API_URL}/foryou/unsubscribe?token={unsubscribe_token}"
+    prefs_url = _with_utm(f"{SITE_URL}/for-you")
     count = len(matches)
     subject = (
         f"New SearchTern match: {matches[0][0].get('company')}"
@@ -431,7 +453,7 @@ def render_email(matches, unsubscribe_token):
     <a href="{e(job_url or '')}" style="display:inline-block;margin-top:12px;padding:8px 14px;border-radius:6px;background:#3aa76d;color:#fff;text-decoration:none;font-weight:600">View &amp; apply</a>
   </div>""")
     text = "\n".join(text_parts + [
-        f"Change preferences: {SITE_URL}/for-you",
+        f"Change preferences: {prefs_url}",
         f"Unsubscribe: {unsub_url}",
     ])
     body = f"""\
@@ -441,7 +463,7 @@ def render_email(matches, unsubscribe_token):
 {chr(10).join(cards)}
   <p style="font-size:12px;color:#5e6c84;margin-top:20px">
     You're getting this because you turned on match emails (about every 3 days).
-    <a href="{e(SITE_URL)}/for-you" style="color:#2d7a4f">Change preferences</a> ·
+    <a href="{e(prefs_url)}" style="color:#2d7a4f">Change preferences</a> ·
     <a href="{e(unsub_url)}" style="color:#2d7a4f">Unsubscribe</a>
   </p>
 </div>"""
@@ -460,6 +482,7 @@ def _send(to, subject, text, body, unsub_url):
     msg["Reply-To"] = REPLY_TO
     msg["Subject"] = subject
     msg["List-Unsubscribe"] = f"<{unsub_url}>"
+    msg["List-Unsubscribe-Post"] = "List-Unsubscribe=One-Click"
     msg.set_content(text)
     msg.add_alternative(body, subtype="html")
     # 465 is implicit TLS; 587 (and anything else) upgrades with STARTTLS.
@@ -619,10 +642,11 @@ class _CatalogCandidates:
         return catalog_repo.repo().count()
 
 
-def send_daily_digests():
+def send_daily_digests(only_user_id=None):
     """Email every due, opted-in user their top unsent matches.
 
-    Each user is due once 72 hours have passed since their last successful send.
+    Each user is due once 68 hours have passed since their last successful send.
+    Pass only_user_id to check just one user (e.g. right after they opt in).
     """
     if not smtp_configured():
         reason = smtp_problem()
@@ -637,7 +661,10 @@ def send_daily_digests():
         conn = read_db.get_conn()
         try:
             with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-                cur.execute(_DUE_SQL, (_RESEND_AFTER,))
+                if only_user_id:
+                    cur.execute(_DUE_SQL + " AND user_id = %s", (_RESEND_AFTER, only_user_id))
+                else:
+                    cur.execute(_DUE_SQL, (_RESEND_AFTER,))
                 due = cur.fetchall()
         finally:
             conn.close()

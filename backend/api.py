@@ -1,5 +1,5 @@
 from contextlib import asynccontextmanager
-from fastapi import Depends, FastAPI, HTTPException, Request, Header, Response, Body
+from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request, Header, Response, Body
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
@@ -27,6 +27,7 @@ import scraper
 import ingest
 import read_db
 import foryou
+import broadcast
 import catalog
 import catalog_repo
 import catalog_store
@@ -1181,7 +1182,12 @@ def agent_policies_delete(request: Request, policy_id: int, payload: dict = Body
 
 @app.put("/foryou/profile")
 @limiter.limit("20/minute")
-def foryou_profile_put(request: Request, payload: dict = Body(...), verified=Depends(verify_key)):
+def foryou_profile_put(
+    request: Request,
+    background_tasks: BackgroundTasks,
+    payload: dict = Body(...),
+    verified=Depends(verify_key),
+):
     user_id = str(payload.get("user_id") or "").strip()
     if not user_id:
         raise HTTPException(status_code=400, detail="user_id is required.")
@@ -1190,11 +1196,17 @@ def foryou_profile_put(request: Request, payload: dict = Body(...), verified=Dep
     if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email) or len(email) > 254:
         raise HTTPException(status_code=400, detail="A valid email is required.")
     prefs = foryou.sanitize_prefs(payload.get("prefs"))
-    foryou.upsert_profile(user_id, email, prefs, payload.get("opt_in") is True)
-    return {"ok": True, "opt_in": payload.get("opt_in") is True, "email_configured": foryou.smtp_configured()}
+    opt_in = payload.get("opt_in") is True
+    foryou.upsert_profile(user_id, email, prefs, opt_in)
+    # First opt-in should not wait for the 14:20 UTC run. The daily job skips
+    # users that are not due, so this is safe to call on every profile save.
+    if opt_in and foryou.smtp_configured():
+        background_tasks.add_task(foryou.send_daily_digests, only_user_id=user_id)
+    return {"ok": True, "opt_in": opt_in, "email_configured": foryou.smtp_configured()}
 
 
 @app.get("/foryou/unsubscribe")
+@app.post("/foryou/unsubscribe")
 @limiter.limit("10/minute")
 def foryou_unsubscribe(request: Request, token: str = ""):
     ok = bool(token) and foryou.unsubscribe(token)
@@ -1208,9 +1220,25 @@ def foryou_unsubscribe(request: Request, token: str = ""):
     return Response(content=page, media_type="text/html", status_code=200 if ok else 404)
 
 
+@app.get("/email/unsubscribe")
+@app.post("/email/unsubscribe")
+@limiter.limit("120/minute")
+def email_unsubscribe(request: Request, token: str = ""):
+    """One-click opt-out for broadcast email (GET link and RFC 8058 POST)."""
+    email = broadcast.verify_unsubscribe_token(token)
+    ok = bool(email) and broadcast.record_unsubscribe(email)
+    msg = "You're unsubscribed from SearchTern updates." if ok else "That unsubscribe link isn't valid."
+    page = (
+        "<!doctype html><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
+        "<title>SearchTern</title><body style=\"font-family:Arial,sans-serif;max-width:480px;margin:80px auto;padding:0 16px;color:#172b4d\">"
+        f"<h2>{msg}</h2><p>Questions? Email <a href='mailto:support@searchtern.net'>support@searchtern.net</a>.</p></body>"
+    )
+    return Response(content=page, media_type="text/html", status_code=200 if ok else 404)
+
+
 @app.post("/foryou/digest/run")
 @limiter.limit("2/minute")
 def foryou_digest_run(request: Request, verified=Depends(verify_key)):
     """Manual trigger. The scheduler calls it every morning; each user is only
-    due once 72 hours have passed since their last successful send."""
+    due once _RESEND_AFTER has passed since their last successful send."""
     return {"result": foryou.send_daily_digests()}
