@@ -1238,6 +1238,43 @@ def email_unsubscribe(request: Request, token: str = ""):
     return Response(content=page, media_type="text/html", status_code=200 if ok else 404)
 
 
+@app.put("/email/marketing-consent")
+@limiter.limit("20/minute")
+def email_marketing_consent(
+    request: Request,
+    payload: dict = Body(...),
+    verified=Depends(verify_key),
+):
+    """Record explicit marketing-email consent for the signed-in user."""
+    user_id = str(payload.get("user_id") or "").strip()
+    if not user_id:
+        raise HTTPException(status_code=400, detail="user_id is required.")
+    verified_email = enforce_signin(request, user_id)
+    if _supabase_configured() and not verified_email:
+        raise HTTPException(status_code=400, detail="Session has no email address.")
+    email = (verified_email or str(payload.get("email") or "")).strip()
+    if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email) or len(email) > 254:
+        raise HTTPException(status_code=400, detail="A valid email is required.")
+    opted_in = payload.get("opted_in") is True
+    ok = broadcast.record_marketing_consent(email, opted_in, user_id=user_id, source="api")
+    return {"ok": ok, "opted_in": opted_in}
+
+
+@app.post("/email/broadcast/webhook")
+@limiter.limit("600/minute")
+async def email_broadcast_webhook(request: Request, token: str = "", provider: str = "brevo"):
+    """Provider delivery/bounce/complaint/unsubscribe webhook."""
+    if not broadcast.verify_webhook_token(token):
+        raise HTTPException(status_code=401, detail="invalid webhook token")
+    if not broadcast.supports_events(provider):
+        raise HTTPException(status_code=400, detail="unknown webhook provider")
+    try:
+        payload = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="invalid JSON body")
+    return broadcast.handle_provider_events(payload, provider=provider)
+
+
 @app.post("/foryou/digest/run")
 @limiter.limit("2/minute")
 def foryou_digest_run(request: Request, verified=Depends(verify_key)):
