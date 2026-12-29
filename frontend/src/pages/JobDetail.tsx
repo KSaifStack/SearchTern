@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { useParams, Link, useLocation } from "react-router-dom"
 import { Text, Badge, Divider } from "@mantine/core"
 import { notifications } from "@mantine/notifications"
@@ -14,6 +14,7 @@ import { activeResumeText, getLocalResumes } from "../services/resumeStorage"
 import { parseLocation } from "../utils/locationFilter"
 import { countryCodeForName } from "../utils/countries"
 import { jobTypeLabel, jsonLdEmploymentType } from "../utils/jobTypes"
+import { formatJobDescription } from "../utils/jobDescription"
 import "../styles/Home.css"
 
 const STALE_DAYS = 21
@@ -56,6 +57,7 @@ function JobDetail() {
     const fetchToken = useRef(0)
     const { user } = useAuth()
     const { addJob, isJobTracked } = useTracker()
+    const descriptionBlocks = useMemo(() => formatJobDescription(job?.description), [job?.description])
     const [hasResume, setHasResume] = useState(false)
     const [listingCount, setListingCount] = useState<number | null>(null)
     const [siblings, setSiblings] = useState<Job[]>([])
@@ -239,10 +241,18 @@ function JobDetail() {
 
             <Divider my={24} />
 
-            {job.description && (
-                <div style={{ marginBottom: 24 }}>
+            {descriptionBlocks.length > 0 && (
+                <div className="job-detail-description" style={{ marginBottom: 24 }}>
                     <Text fw={700} size="lg" c="var(--text-dark)" mb={8}>About this role</Text>
-                    <Text c="var(--text-muted)" size="md" style={{ whiteSpace: 'pre-wrap', lineHeight: 1.6 }}>{job.description}</Text>
+                    {descriptionBlocks.map((block, index) => {
+                        if (block.type === 'heading') return <h3 key={index} className="job-detail-description-heading">{block.text}</h3>
+                        if (block.type === 'list') return (
+                            <ul key={index} className="job-detail-description-list">
+                                {block.items.map((item, itemIndex) => <li key={itemIndex}>{item}</li>)}
+                            </ul>
+                        )
+                        return <p key={index} className="job-detail-description-paragraph">{block.text}</p>
+                    })}
                 </div>
             )}
 

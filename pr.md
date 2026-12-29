@@ -10,6 +10,16 @@ Rules:
 - If a change is reverted, add a new entry saying so — don't delete the old one.
 
 ---
+## 2026-12-29 — Removed the "SearchTern has expanded" notice
+
+The one-time "has expanded" modal still appeared for returning accounts. Removed the notice component, its styles and its mount in App.
+Files: `frontend/src/components/ChangesNotice.tsx` (deleted), `frontend/src/styles/ChangesNotice.css` (deleted), `frontend/src/App.tsx`, `pr.md`
+
+## 2026-12-29 — Job overview descriptions render cleanly
+
+Scraped descriptions arrive as one flattened line with inline bullets, markdown emphasis and section labels. The job detail page now rebuilds headings, bullet lists and short paragraphs from that text without dropping content.
+Files: `frontend/src/utils/jobDescription.ts`, `frontend/src/pages/JobDetail.tsx`, `frontend/src/styles/Home.css`, `pr.md`
+
 ## 2026-12-24 — /for-you email links open the For You drawer
 
 Match-email and unsubscribe-page links hit a Vercel 404 because `/for-you` had no rewrite, and the client redirect never opened the drawer. Added the rewrite, redirected to `/jobs?forYou=1`, and made Jobs open the drawer from that param and clear it on close. AI-assisted; verified with lint, tsc, build, backend tests, and local browser checks (signed in and out); not checked on a Vercel deployment.

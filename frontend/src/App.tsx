@@ -4,7 +4,6 @@ import { SpeedInsights } from "@vercel/speed-insights/react"
 import Navbar from "./components/Navbar"
 import SiteFooter from "./components/SiteFooter"
 import ThemeNudge from "./components/ThemeNudge"
-import ChangesNotice from "./components/ChangesNotice"
 import { TrackerProvider } from "./components/TrackerContext"
 import { ForYouProvider } from "./components/ForYouContext"
 import { AgentOverlay } from "./components/AgentOverlay"
@@ -94,7 +93,6 @@ function App() {
                     <div>
                         <Navbar />
                         <ThemeNudge />
-                        <ChangesNotice />
                         <div className="app-content">
                             <ErrorBoundary>
                             <Suspense fallback={null}>
