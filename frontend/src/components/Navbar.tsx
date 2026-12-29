@@ -17,6 +17,15 @@ function Navbar() {
     const displayEmail = user?.email ?? user?.user_metadata?.email ?? ''
     const displayName: string = user?.user_metadata?.full_name ?? user?.user_metadata?.name ?? ''
     const avatarLetter = (displayName?.[0] ?? displayEmail?.[0] ?? '?').toUpperCase()
+    const authPath = (tab?: 'signup') => {
+        const current = location.pathname === '/' || location.pathname === '/auth'
+            ? '/jobs'
+            : `${location.pathname}${location.search}`
+        const params = new URLSearchParams()
+        if (tab) params.set('tab', tab)
+        params.set('next', current)
+        return `/auth?${params.toString()}`
+    }
 
     // Close dropdown when clicking outside
     useEffect(() => {
@@ -84,14 +93,14 @@ function Navbar() {
                             <>
                                 <button
                                     className="nav-profile-item"
-                                    onClick={() => { navigate('/auth'); setMenuOpen(false); }}
+                                    onClick={() => { navigate(authPath()); setMenuOpen(false); }}
                                 >
                                     <SignIn weight="bold" />
                                     <span>Log In</span>
                                 </button>
                                 <button
                                     className="nav-profile-item"
-                                    onClick={() => { navigate('/auth?tab=signup'); setMenuOpen(false); }}
+                                    onClick={() => { navigate(authPath('signup')); setMenuOpen(false); }}
                                 >
                                     <UserPlus weight="bold" />
                                     <span>Sign Up</span>
@@ -149,7 +158,7 @@ function Navbar() {
                         )}
                     </>
                 ) : (
-                    <button className="nav-auth-btn" onClick={() => navigate('/auth')}>
+                    <button className="nav-auth-btn" onClick={() => navigate(authPath())}>
                         Sign up / Log in
                     </button>
                 )}

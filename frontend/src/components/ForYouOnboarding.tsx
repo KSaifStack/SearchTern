@@ -10,6 +10,7 @@ import {
   ROLE_OPTIONS, WORK_AUTH_OPTIONS,
 } from '../utils/forYou'
 import type { ForYouProfile, WorkAuth } from '../utils/forYou'
+import { captureEvent } from '../lib/posthog'
 import {
   MAX_RESUME_BYTES, fileToRecord, getLocalResumes, setActiveEverywhere, setActiveResumeId,
   uniqueResumeName, upsertLocalResume,
@@ -118,6 +119,7 @@ export default function ForYouOnboarding({ initial, defaultEmail, onClose, onSav
     })
     setSaving(false)
     if (res.ok) {
+      captureEvent('foryou_onboarding_completed', { digest_opt_in: p.digestOptIn, attached_resume: Boolean(resumeFile) });
       notifications.show({
         title: 'Your For You feed is ready',
         message: p.digestOptIn
@@ -127,6 +129,7 @@ export default function ForYouOnboarding({ initial, defaultEmail, onClose, onSav
         icon: <CheckCircleIcon size={18} weight="fill" />,
       })
     } else {
+      captureEvent('foryou_onboarding_failed', { digest_opt_in: p.digestOptIn });
       notifications.show({
         title: 'Profile saved, but email signup failed',
         message: `${res.error} You can retry from the For You panel.`,

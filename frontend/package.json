@@ -23,6 +23,7 @@
     "@vercel/analytics": "^2.0.1",
     "@vercel/speed-insights": "^2.0.0",
     "dayjs": "^1.11.20",
+    "posthog-js": "^1.467.14",
     "react": "^19.2.6",
     "react-dom": "^19.2.6",
     "react-pdf": "^11.0.0",

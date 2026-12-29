@@ -5,6 +5,7 @@ import { ProductShowcase } from "../components/landing/ProductShowcase";
 import { prefersReducedMotion } from "../components/landing/useInView";
 import { TRACKER_STAGES } from "../data/landingDemo";
 import { KOFI_URL } from "../utils/support";
+import { captureEvent } from "../lib/posthog";
 import "../styles/Table.css";
 import "../styles/Tracker.css";
 import "../styles/landing.css";
@@ -251,8 +252,19 @@ function Landing() {
                 Search and filter listings and new-grad roles from <span className="landing-accent">45+</span> company ATS systems. Save roles and track applications in one free, open-source workspace, refreshed hourly.
               </p>
               <div className="landing-cta-group">
-                <Link to="/jobs" className="landing-cta landing-cta-primary">
+                <Link
+                  to="/jobs"
+                  className="landing-cta landing-cta-primary"
+                  onClick={() => captureEvent("landing_cta_clicked", { cta: "browse_jobs", placement: "hero" })}
+                >
                   Browse Jobs
+                </Link>
+                <Link
+                  to={`/auth?tab=signup&next=${encodeURIComponent("/jobs?forYou=1")}`}
+                  className="landing-cta landing-cta-secondary"
+                  onClick={() => captureEvent("landing_cta_clicked", { cta: "get_matched", placement: "hero" })}
+                >
+                  Get matched jobs
                 </Link>
               </div>
             </div>
@@ -361,10 +373,18 @@ function Landing() {
             <p>Get organized today with SearchTern's job tracker.</p>
           </div>
           <div className="landing-cta-group">
-            <Link to="/jobs" className="landing-cta landing-cta-primary">
+            <Link
+              to="/jobs"
+              className="landing-cta landing-cta-primary"
+              onClick={() => captureEvent("landing_cta_clicked", { cta: "browse_jobs", placement: "footer_banner" })}
+            >
               Browse Jobs
             </Link>
-            <Link to="/auth?tab=signup" className="landing-cta landing-cta-secondary">
+            <Link
+              to={`/auth?tab=signup&next=${encodeURIComponent("/jobs?forYou=1")}`}
+              className="landing-cta landing-cta-secondary"
+              onClick={() => captureEvent("landing_cta_clicked", { cta: "get_started", placement: "footer_banner" })}
+            >
               Get Started
             </Link>
           </div>

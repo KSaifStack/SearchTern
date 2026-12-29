@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { RingProgress, Text, Divider } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
 import {
@@ -16,7 +17,9 @@ import { Robot, UserPlus } from '@phosphor-icons/react';
 import { useTracker } from '../components/useTracker';
 import type { JobStatus, TrackedJob } from '../components/TrackerContext';
 import { useAuth } from '../components/useAuth';
+import { useForYou } from '../components/useForYou';
 import { useTheme } from '../components/useTheme';
+import { captureEvent } from '../lib/posthog';
 import { AgentPanel } from '../components/AgentPanel';
 import { fetchAgentSettings, fetchPendingAgentProposals } from '../api/agent';
 import { Column, JobCard } from '../components/JobCard';
@@ -33,6 +36,7 @@ function Tracker() {
     // run dev` (import.meta.env.DEV) this stays null and the hub stays gated.
     const actorUser = user ?? (import.meta.env.DEV ? { id: "local" } : null);
     const { trackedJobs, updateJobStatus, addJob, editJob, removeJob } = useTracker();
+    const { profile: forYouProfile, openOnboarding } = useForYou();
     const [activeId, setActiveId] = React.useState<string | null>(null);
     const [activeColumn, setActiveColumn] = useState<JobStatus>('Saved');
     const [showAgentTab, setShowAgentTab] = useState(false);
@@ -64,6 +68,7 @@ function Tracker() {
     const handleSave = (jobData: Partial<TrackedJob>, isNew: boolean) => {
         if (!isNew && editingJob) {
             editJob(editingJob.id, jobData);
+            captureEvent('tracker_job_edited', { status: jobData.status ?? editingJob.status });
         } else {
             addJob({
                 company: jobData.company || '',
@@ -215,6 +220,7 @@ function Tracker() {
         if (!trackedJobs || trackedJobs.length === 0) {
             return;
         }
+        captureEvent('tracker_csv_exported', { job_count: trackedJobs.length });
 
         const headers = ["Company", "Role", "Location", "Status", "Date Added", "Date Applied", "Link", "Notes"];
         const rows = trackedJobs.map(job => [
@@ -295,6 +301,54 @@ function Tracker() {
                     <button onClick={() => openModal()} style={{ padding: '10px 24px', fontWeight: 600 }}>+ Add Application</button>
                 </div>
             </div>
+
+            {trackedJobs.length === 0 && (
+                <section className="feature tracker-empty-cta">
+                    <div>
+                        <h3>Start with a role that fits you</h3>
+                        <p>Browse live listings, or set up For You to rank roles against your school, interests, and work authorization.</p>
+                    </div>
+                    <div className="tracker-empty-actions">
+                        <Link
+                            to="/jobs"
+                            className="tracker-cta-primary"
+                            onClick={() => captureEvent('empty_tracker_cta_clicked', { cta: 'browse_jobs' })}
+                        >
+                            Browse jobs
+                        </Link>
+                        {user ? (
+                            forYouProfile ? (
+                                <Link
+                                    to="/jobs?forYou=1"
+                                    className="tracker-cta-secondary"
+                                    onClick={() => captureEvent('empty_tracker_cta_clicked', { cta: 'view_foryou' })}
+                                >
+                                    {forYouProfile.digestOptIn ? 'View For You matches' : 'View matches & email settings'}
+                                </Link>
+                            ) : (
+                                <button
+                                    type="button"
+                                    className="tracker-cta-secondary"
+                                    onClick={() => {
+                                        captureEvent('empty_tracker_cta_clicked', { cta: 'setup_foryou' })
+                                        openOnboarding()
+                                    }}
+                                >
+                                    Set up For You
+                                </button>
+                            )
+                        ) : (
+                            <Link
+                                to={`/auth?tab=signup&next=${encodeURIComponent('/jobs')}`}
+                                className="tracker-cta-secondary"
+                                onClick={() => captureEvent('empty_tracker_cta_clicked', { cta: 'signup_foryou' })}
+                            >
+                                Create account for For You
+                            </Link>
+                        )}
+                    </div>
+                </section>
+            )}
 
             <section className="feature tracker-stats" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '20px 40px', margin: '0 0 20px 0', boxSizing: 'border-box' }}>
                 <div className="tracker-stats-numbers" style={{ display: 'flex', flexGrow: 1, justifyContent: 'space-around', paddingRight: '40px' }}>

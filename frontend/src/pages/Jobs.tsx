@@ -10,6 +10,7 @@ import { getRecent, clearCache, getSecondsUntilNextHour } from "../services/inte
 import { useTracker } from "../components/useTracker"
 import { useAuth } from "../components/useAuth"
 import { makeJobFingerprint } from "../utils/jobFingerprint"
+import { captureEvent } from "../lib/posthog"
 import {
   DEFAULT_JOB_FILTERS, loadLocalJobFilters, saveLocalJobFilters, accountJobFilters, saveAccountJobFilters,
   sameJobFilters, localJobFiltersOwner,
@@ -120,7 +121,7 @@ function Jobs() {
 
   // For You also lives here as a drawer: the same ranking the match
   // email uses, surfaced over the listings the user is already looking at.
-  const { profile: forYouProfile } = useForYou()
+  const { profile: forYouProfile, openOnboarding } = useForYou()
   const forYouMatches = useMemo(
     () => (forYouProfile ? rankJobs(allJobs as FeedJob[], forYouProfile, 200) : []),
     [allJobs, forYouProfile]
@@ -382,6 +383,7 @@ function Jobs() {
     (employeeBucket ? 1 : 0)
 
   function clearFilters() {
+    captureEvent("job_filters_cleared", { active_filter_count: activeFilterCount })
     setRecencyDays(0)
     setHideStale(false)
     setTypeFilters(defaultTypeFilters())
@@ -404,7 +406,6 @@ function Jobs() {
     }, { replace: true })
   }
 
-
   const onSearchChange = (val: string) => {
     setSearch(val)
     // Keep the query in the URL so browser back (and the detail page's back
@@ -417,6 +418,7 @@ function Jobs() {
     }, { replace: true })
     clearTimeout(debounceRef.current)
     debounceRef.current = setTimeout(() => {
+      if (val.trim()) captureEvent("job_search_performed", { query_length: val.trim().length })
       setSearchText(val)
       setPage(1)
     }, 200)
@@ -493,6 +495,7 @@ function Jobs() {
                   target="_blank"
                   rel="noopener noreferrer"
                   className="apply-link job-list-role"
+                  onClick={() => captureEvent("job_apply_clicked", { surface: "jobs_list" })}
                   title={`${job.role} — apply at ${job.company}`}
                 >
                   {job.role}
@@ -535,6 +538,7 @@ function Jobs() {
                 target="_blank"
                 rel="noopener noreferrer"
                 className="apply-link job-card-role"
+                onClick={() => captureEvent("job_apply_clicked", { surface: "jobs_tiles" })}
                 title={`Apply at ${job.company} — opens the employer's site`}
               >
                 {job.role}
@@ -582,7 +586,13 @@ function Jobs() {
               )}
 
               <footer className="job-card-footer">
-                <a href={job.link} target="_blank" rel="noreferrer" className="inline-job-detail-apply">
+                <a
+                  href={job.link}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-job-detail-apply"
+                  onClick={() => captureEvent("job_apply_clicked", { surface: "jobs_tiles" })}
+                >
                   Apply <ArrowSquareOut size={14} weight="bold" />
                 </a>
                 <Link
@@ -603,6 +613,54 @@ function Jobs() {
   return (
     <>
       <section className="feature">
+        {(!user || !forYouProfile || !forYouProfile.digestOptIn) && (
+          <div className="fy-callout">
+            <div className="fy-callout-copy">
+              <SparkleIcon size={20} weight="fill" />
+              <div>
+                <strong>{!user || !forYouProfile ? "Get matched roles" : "Get your matches by email"}</strong>
+                <span>
+                  {!user
+                    ? "Create a free account and answer a few questions to rank listings for you, with optional match emails."
+                    : !forYouProfile
+                      ? "Answer a few questions and every listing gets ranked against your school, interests, and work authorization."
+                      : "Turn on match emails to get your best matches every few days."}
+                </span>
+              </div>
+            </div>
+            {!user ? (
+              <Link
+                className="fy-callout-btn"
+                to={`/auth?tab=signup&next=${encodeURIComponent('/jobs?forYou=1')}`}
+                onClick={() => captureEvent("foryou_callout_clicked", { action: "signup" })}
+              >
+                Get matched jobs
+              </Link>
+            ) : !forYouProfile ? (
+              <button
+                type="button"
+                className="fy-callout-btn"
+                onClick={() => {
+                  captureEvent("foryou_callout_clicked", { action: "setup" })
+                  openOnboarding()
+                }}
+              >
+                Set up For You
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="fy-callout-btn"
+                onClick={() => {
+                  captureEvent("foryou_callout_clicked", { action: "email_settings" })
+                  setForYouOpen(true)
+                }}
+              >
+                Turn on match emails
+              </button>
+            )}
+          </div>
+        )}
         <div className="jobs-status-row">
           <div className="jobs-status-summary">
             <p className="result-count" style={{ margin: 0 }}>Refreshes in: {String(Math.floor(refreshCountdown / 60)).padStart(2, '0')}:{String(refreshCountdown % 60).padStart(2, '0')}</p>
@@ -689,7 +747,10 @@ function Jobs() {
           <div className="results-controls">
             <button
               className={`sort_btn foryou-btn${forYouProfile ? ' foryou-btn-on' : ''}`}
-              onClick={() => setForYouOpen(true)}
+              onClick={() => {
+                captureEvent("foryou_opened", { signed_in: Boolean(user) })
+                setForYouOpen(true)
+              }}
               title="Listings ranked against your For You preferences"
             >
               <SparkleIcon size={16} weight="fill" />

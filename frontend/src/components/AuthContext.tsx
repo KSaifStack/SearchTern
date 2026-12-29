@@ -1,7 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import type { User, Session } from '@supabase/supabase-js';
 import { supabase } from '../lib/supabase';
 import { setAgentSessionToken } from '../api/agent';
+import { identifyUser, resetAnalyticsUser } from '../lib/posthog';
 import { AuthContext } from './useAuth';
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -31,6 +32,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     return () => subscription.unsubscribe();
   }, []);
+
+  const identifiedUserId = useRef<string | null>(null);
+  useEffect(() => {
+    if (user) {
+      identifyUser(user.id);
+      identifiedUserId.current = user.id;
+    } else if (identifiedUserId.current) {
+      resetAnalyticsUser();
+      identifiedUserId.current = null;
+    }
+  }, [user]);
 
   const signOut = async () => {
     if (!supabase) return;
