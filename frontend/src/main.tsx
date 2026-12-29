@@ -5,6 +5,7 @@ import '@mantine/core/styles.css'
 import '@mantine/notifications/styles.css'
 import './index.css'
 import { Root } from './components/Root'
+import { initPostHog } from './lib/posthog'
 
 createRoot(document.getElementById('root')!).render(
   <AuthProvider>
@@ -13,3 +14,5 @@ createRoot(document.getElementById('root')!).render(
     </ThemeProvider>
   </AuthProvider>,
 )
+
+initPostHog()

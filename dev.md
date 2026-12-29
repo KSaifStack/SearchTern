@@ -43,6 +43,10 @@ VITE_API_URL=http://localhost:8000
 # as a guest and the agent features are hidden.
 VITE_SUPABASE_URL=
 VITE_SUPABASE_ANON_KEY=
+
+# Optional — PostHog product analytics. Leave blank to disable.
+VITE_POSTHOG_PROJECT_TOKEN=
+VITE_POSTHOG_HOST=https://us.i.posthog.com
 ```
 
 **3. Start the app**

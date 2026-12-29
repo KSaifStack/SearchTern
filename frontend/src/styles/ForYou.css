@@ -204,3 +204,69 @@
     .fy-row { grid-template-columns: 28px minmax(0, 1fr); }
     .fy-row-actions { grid-column: 2; }
 }
+
+/* Prominent For You / match-email prompt on the listings page. */
+.fy-callout {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+    margin: 0 0 16px;
+    padding: 14px 18px;
+    border: 1px solid var(--border-slate);
+    border-radius: 10px;
+    background: var(--primary-green-light);
+    box-sizing: border-box;
+}
+.fy-callout-copy {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    min-width: 220px;
+    flex: 1 1 360px;
+    color: var(--text-dark);
+}
+.fy-callout-copy svg {
+    color: var(--accent-color);
+    flex-shrink: 0;
+    margin-top: 2px;
+}
+.fy-callout-copy strong {
+    display: block;
+    margin-bottom: 2px;
+    font-size: 14px;
+}
+.fy-callout-copy span {
+    display: block;
+    font-size: 13px;
+    line-height: 1.45;
+    color: var(--text-muted);
+}
+.fy-callout-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    margin: 0;
+    padding: 9px 14px;
+    border: 1px solid var(--button-color);
+    border-radius: 8px;
+    background: var(--button-color);
+    color: #fff;
+    font: inherit;
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.2;
+    text-decoration: none;
+    white-space: nowrap;
+    cursor: pointer;
+    box-shadow: none;
+    transform: none;
+}
+.fy-callout-btn:hover {
+    color: #fff;
+    opacity: 0.92;
+    text-decoration: none;
+    transform: none;
+    box-shadow: none;
+}

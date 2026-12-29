@@ -6,6 +6,8 @@ import { supabase } from '../lib/supabase';
 import { useAuth } from '../components/useAuth';
 import {WarningCircleIcon, CheckCircleIcon, MagnifyingGlassIcon, KanbanIcon, CloudArrowUpIcon } from '@phosphor-icons/react';
 import { usePageMeta } from '../utils/seo';
+import { captureEvent } from '../lib/posthog';
+import { authDestination, forgetAuthDestination, rememberAuthDestination } from '../utils/authRedirect';
 import '../styles/Auth.css';
 
 type Tab = 'login' | 'signup';
@@ -25,6 +27,7 @@ function Auth() {
     const navigate = useNavigate();
     const { user } = useAuth();
     const params = new URLSearchParams(window.location.search);
+    const destination = authDestination(window.location.search);
     const [tab, setTab] = useState<Tab>((params.get('tab') as Tab) || 'login');
     const [email, setEmail] = useState('');
     const [password, setPassword] = useState('');
@@ -42,10 +45,10 @@ function Auth() {
         path: '/auth',
     });
 
-    // If already logged in, redirect to tracker
+    // If already logged in, continue to the page they came from (jobs by default).
     React.useEffect(() => {
-        if (user) navigate('/tracker', { replace: true });
-    }, [user, navigate]);
+        if (user) navigate(destination, { replace: true });
+    }, [user, navigate, destination]);
 
     const reset = () => {
         setEmail('');
@@ -55,6 +58,7 @@ function Auth() {
     };
 
     const handleTabChange = (t: Tab) => {
+        captureEvent('auth_tab_switched', { to: t });
         setTab(t);
         reset();
     };
@@ -65,13 +69,18 @@ function Auth() {
             return;
         }
         setGoogleLoading(true);
+        captureEvent('oauth_login_started', { provider: 'google' });
+        rememberAuthDestination(destination);
         const { error } = await supabase.auth.signInWithOAuth({
             provider: 'google',
             options: {
+                // Keep the allowlisted callback path; PostAuthRedirect consumes the saved destination.
                 redirectTo: `${window.location.origin}/tracker`,
             },
         });
         if (error) {
+            forgetAuthDestination();
+            captureEvent('oauth_login_failed', { provider: 'google' });
             notifications.show({ title: 'Authentication Error', message: error.message, color: 'red', icon: <WarningCircleIcon size={18} /> });
             setGoogleLoading(false);
         }
@@ -85,27 +94,35 @@ function Auth() {
             return;
         }
         setLoading(true);
+        captureEvent(tab === 'login' ? 'login_submitted' : 'signup_submitted', { method: 'email' });
 
         if (tab === 'login') {
             const { error } = await supabase.auth.signInWithPassword({ email, password });
             setLoading(false);
             if (error) {
+                captureEvent('login_failed', { method: 'email' });
                 notifications.show({ title: 'Login Failed', message: error.message, color: 'red', icon: <WarningCircleIcon size={18} /> });
             } else {
+                captureEvent('login_succeeded', { method: 'email' });
                 notifications.show({ title: 'Welcome Back!', message: 'Successfully logged in.', color: 'teal', icon: <CheckCircleIcon size={18} weight="fill" /> });
-                navigate('/tracker', { replace: true });
+                navigate(destination, { replace: true });
             }
         } else {
             if (password !== confirmPassword) {
+                captureEvent('signup_failed', { method: 'email', reason: 'password_mismatch' });
                 setLoading(false);
                 notifications.show({ title: 'Signup Failed', message: 'Passwords do not match.', color: 'red', icon: <WarningCircleIcon size={18} /> });
                 return;
             }
+            rememberAuthDestination(destination);
             const { error } = await supabase.auth.signUp({ email, password });
             setLoading(false);
             if (error) {
+                forgetAuthDestination();
+                captureEvent('signup_failed', { method: 'email', reason: 'provider_error' });
                 notifications.show({ title: 'Signup Failed', message: error.message, color: 'red', icon: <WarningCircleIcon size={18} /> });
             } else {
+                captureEvent('signup_confirmation_sent', { method: 'email' });
                 notifications.show({ title: 'Check Your Email', message: 'Please confirm your account via the link sent to your email, then log in.', color: 'teal', icon: <CheckCircleIcon size={18} weight="fill" /> });
                 setPassword('');
                 setConfirmPassword('');
@@ -150,8 +167,8 @@ function Auth() {
                     </h1>
                     <p className="auth-form-sub">
                         {tab === 'login'
-                            ? 'Log in to access your application tracker.'
-                            : 'Sign up to start tracking your applications.'}
+                            ? 'Log in to browse listings and track applications.'
+                            : 'Sign up to save jobs and get matched roles.'}
                     </p>
 
                     {/* ── Google OAuth button ── */}

@@ -6,6 +6,7 @@ import { ArrowUpRight, Buildings, MapPin, Copy, BookmarkSimple, ShareNetwork } f
 import { pullJob, pullCount, pullCompany, type Job } from "../api/internships"
 import { usePageMeta } from "../utils/seo"
 import { useAuth } from "../components/useAuth"
+import { captureEvent } from "../lib/posthog"
 import { useTracker } from "../components/useTracker"
 import { matchCompanyMeta, type CompanyMatch } from "../utils/companyMeta"
 import { activeResumeText, getLocalResumes } from "../services/resumeStorage"
@@ -88,6 +89,7 @@ function JobDetail() {
                 return
             }
             await navigator.clipboard.writeText(text)
+            captureEvent('resume_copy_clicked')
             notifications.show({
                 title: 'Resume copied',
                 message: 'Paste it into the application fields.',
@@ -249,6 +251,7 @@ function JobDetail() {
 
             <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
                 <a href={job.link} target="_blank" rel="noreferrer" className="home-card-link"
+                    onClick={() => captureEvent('job_apply_clicked', { surface: 'job_detail' })}
                     style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '12px 24px', background: 'var(--button-color)', color: '#fff', borderRadius: 6, fontWeight: 700 }}>
                     Apply on employer site <ArrowUpRight size={18} weight="bold" />
                 </a>
@@ -256,6 +259,7 @@ function JobDetail() {
                         onClick={() => void (async () => {
                             try {
                                 await navigator.clipboard.writeText(window.location.href)
+                                captureEvent('job_share_clicked')
                                 notifications.show({ title: 'Share link copied', message: 'Paste it in a group chat, Slack, or your notes. Anyone can open it — no account needed.', color: 'teal', icon: <ShareNetwork size={18} weight="bold" />, autoClose: 2500 })
                             } catch {
                                 notifications.show({ title: 'Copy failed', message: 'Clipboard was blocked by the browser. Copy the URL from the address bar instead.', color: 'red', icon: <ShareNetwork size={18} weight="bold" />, autoClose: 2500 })
@@ -294,7 +298,7 @@ function JobDetail() {
                             Save this job free, then move it Applied → Interview → Offer as you go. Never lose a link in the hunt.
                         </Text>
                     </div>
-                    <Link to="/auth?tab=signup" className="home-card-link"
+                    <Link to={`/auth?tab=signup&next=${encodeURIComponent(location.pathname + location.search)}`} className="home-card-link"
                         style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '10px 20px', background: 'var(--primary-green)', color: '#fff', borderRadius: 6, fontWeight: 700, textDecoration: 'none' }}>
                         Create free account · 10 seconds
                     </Link>

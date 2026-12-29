@@ -6,6 +6,7 @@ import { useTracker } from '../components/useTracker';
 import type { ActivityEvent } from '../components/TrackerContext';
 import { trimLocations } from '../utils/locationFilter';
 import { KOFI_URL } from '../utils/support';
+import { captureEvent } from '../lib/posthog';
 import '../styles/Home.css';
 
 interface Job {
@@ -151,7 +152,7 @@ function Home() {
                         </div>
                     ) : (
                         recentJobs.map(job => (
-                            <a key={job.id} href={job.link} target="_blank" rel="noreferrer" className="recent-job-row">
+                            <a key={job.id} href={job.link} target="_blank" rel="noreferrer" className="recent-job-row" onClick={() => captureEvent('job_apply_clicked', { surface: 'home_recent' })}>
                                 <div className="recent-job-company-container">
                                     <img
                                         src={`https://www.google.com/s2/favicons?domain=${job.company.replace(/[^a-zA-Z0-9]/g, '').toLowerCase()}.com&sz=32`}

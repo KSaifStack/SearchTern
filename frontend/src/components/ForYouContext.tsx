@@ -6,6 +6,7 @@ import {
 } from '../utils/forYou'
 import type { ForYouProfile } from '../utils/forYou'
 import { syncDigest } from '../api/forYou'
+import { captureEvent } from '../lib/posthog'
 import { ForYouContext } from './useForYou'
 // Lazy: the modal pulls in resume storage (and pdf.js) via its PDF upload step.
 const ForYouOnboarding = lazy(() => import('./ForYouOnboarding'))
@@ -48,14 +49,25 @@ export function ForYouProvider({ children }: { children: ReactNode }) {
   }, [user])
 
   return (
-    <ForYouContext.Provider value={{ actorId, profile, saveProfile, openOnboarding: () => setOpen(true) }}>
+    <ForYouContext.Provider value={{
+      actorId,
+      profile,
+      saveProfile,
+      openOnboarding: () => {
+        captureEvent('foryou_onboarding_opened', { editing: Boolean(profile) });
+        setOpen(true);
+      },
+    }}>
       {children}
       {open && actorId && (
         <Suspense fallback={null}>
         <ForYouOnboarding
           initial={profile}
           defaultEmail={user?.email ?? ''}
-          onClose={() => setOpen(false)}
+          onClose={() => {
+            captureEvent('foryou_onboarding_dismissed');
+            setOpen(false);
+          }}
           onSave={async p => {
             setOpen(false)
             return saveProfile(p)

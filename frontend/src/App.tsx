@@ -1,5 +1,5 @@
-import { lazy, Suspense } from "react"
-import { BrowserRouter, Routes, Route, Navigate, useLocation } from "react-router-dom"
+import { lazy, Suspense, useEffect } from "react"
+import { BrowserRouter, Routes, Route, Navigate, useLocation, useNavigate } from "react-router-dom"
 import { SpeedInsights } from "@vercel/speed-insights/react"
 import { Analytics } from "@vercel/analytics/react"
 import Navbar from "./components/Navbar"
@@ -12,6 +12,7 @@ import { AgentOverlay } from "./components/AgentOverlay"
 import ErrorBoundary from "./components/ErrorBoundary"
 import { usePageMeta } from "./utils/seo"
 import type { PageMeta } from "./utils/seo"
+import { consumeAuthDestination } from "./utils/authRedirect"
 import { useAuth } from "./components/useAuth"
 
 // Route-level code splitting. Every page used to be pulled into the one entry
@@ -36,6 +37,19 @@ const SITE_ORG = {
 
 function RouteMeta({ meta }: { meta: PageMeta }) {
     usePageMeta(meta)
+    return null
+}
+
+// OAuth and email-confirmation links return to /tracker or the site root. Pick up
+// the page the user started from so they do not land on an empty tracker.
+function PostAuthRedirect() {
+    const { user, loading } = useAuth()
+    const navigate = useNavigate()
+    useEffect(() => {
+        if (loading || !user) return
+        const next = consumeAuthDestination()
+        if (next) navigate(next, { replace: true })
+    }, [user, loading, navigate])
     return null
 }
 
@@ -82,6 +96,7 @@ function RouteFooter() {
 function App() {
     return (
         <BrowserRouter>
+            <PostAuthRedirect />
             <TrackerProvider>
             <ForYouProvider>
                     <div>

@@ -10,6 +10,7 @@ import { useForYou } from './useForYou'
 import { useTracker } from './useTracker'
 import { CompanyFavicon } from './CompanyFavicon'
 import { trimLocations } from '../utils/locationFilter'
+import { captureEvent } from '../lib/posthog'
 import {
   clampDailyCount, DAILY_COUNT_MAX, DAILY_COUNT_MIN, JOB_TYPE_OPTIONS, ROLE_OPTIONS, WORK_AUTH_OPTIONS,
 } from '../utils/forYou'
@@ -86,6 +87,8 @@ export default function ForYouDrawer({ opened, onClose, matches, loading }: Prop
     setDigestBusy(false)
     if (!res.ok) {
       notifications.show({ title: 'Could not update email setting', message: res.error, color: 'red', icon: <WarningCircleIcon size={18} /> })
+    } else {
+      captureEvent('foryou_digest_toggled', { enabled: on })
     }
   }
 
@@ -98,6 +101,8 @@ export default function ForYouDrawer({ opened, onClose, matches, loading }: Prop
     setDigestBusy(false)
     if (!res.ok) {
       notifications.show({ title: 'Could not save matches per email', message: res.error, color: 'red', icon: <WarningCircleIcon size={18} /> })
+    } else {
+      captureEvent('foryou_digest_count_changed', { count: n })
     }
   }
 
@@ -124,7 +129,7 @@ export default function ForYouDrawer({ opened, onClose, matches, loading }: Prop
       {!actorId ? (
         <div className="fy-none">
           <p>Create a free account and we'll match listings and new-grad roles to your school, grad date and interests.</p>
-          <Button component={Link} to="/auth?tab=signup" size="xs">Create an account</Button>
+          <Button component={Link} to={`/auth?tab=signup&next=${encodeURIComponent('/jobs?forYou=1')}`} size="xs">Create an account</Button>
         </div>
       ) : !profile ? (
         <div className="fy-none">
@@ -221,7 +226,7 @@ export default function ForYouDrawer({ opened, onClose, matches, loading }: Prop
                       >
                         {tracked ? 'Saved' : 'Save'}
                       </Button>
-                      <Button size="compact-xs" component="a" href={job.link} target="_blank" rel="noreferrer">Apply</Button>
+                      <Button size="compact-xs" component="a" href={job.link} target="_blank" rel="noreferrer" onClick={() => captureEvent('job_apply_clicked', { surface: 'foryou' })}>Apply</Button>
                     </div>
                   </article>
                 )

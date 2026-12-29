@@ -31,6 +31,8 @@ backend/agent.db
 frontend/.env
 backend/.env
 frontend/.env.local
+social/.env
+social/state/
 __pycache__/
 test.py
 backend/.venv/

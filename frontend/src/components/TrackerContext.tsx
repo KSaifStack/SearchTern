@@ -4,6 +4,7 @@ import { notifications } from '@mantine/notifications';
 import { makeJobFingerprint } from '../utils/jobFingerprint';
 import { supabase } from '../lib/supabase';
 import { useAuth } from './useAuth';
+import { captureEvent } from '../lib/posthog';
 import { TrackerContext } from './useTracker';
 
 export type JobStatus = 'Saved' | 'Applied' | 'Interview' | 'Offer' | 'Rejected';
@@ -207,6 +208,7 @@ export const TrackerProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const handleMerge = () => {
         if (!pendingMerge || !supabase) return;
         const { local, cloud, userId } = pendingMerge;
+        captureEvent('tracker_merge_choice', { choice: 'merge', local_count: local.length, cloud_count: cloud.length });
 
         // Upload local data to Supabase
         supabase
@@ -223,6 +225,7 @@ export const TrackerProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     const handleDiscard = () => {
         if (!pendingMerge) return;
+        captureEvent('tracker_merge_choice', { choice: 'discard', local_count: pendingMerge.local.length, cloud_count: pendingMerge.cloud.length });
         // Just overwrite with cloud data
         forgetGuestRows(null);
         setTrackedJobs(pendingMerge.cloud);
@@ -253,6 +256,7 @@ export const TrackerProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const addJob = (job: Omit<TrackedJob, 'id' | 'status' | 'dateAdded'>, status: JobStatus = 'Saved') => {
         const fingerprint = makeJobFingerprint(job.company, job.role, job.location);
         const newJob: TrackedJob = { ...job, id: fingerprint, status, dateAdded: new Date().toISOString() };
+        captureEvent('job_tracked', { status, signed_in: Boolean(user) });
 
         setTrackedJobs(prev => {
             if (prev.some(j => j.id === fingerprint)) return prev;
@@ -269,6 +273,10 @@ export const TrackerProvider: React.FC<{ children: React.ReactNode }> = ({ child
     };
 
     const updateJobStatus = (id: string, newStatus: JobStatus) => {
+        const existing = trackedJobs.find(j => j.id === id);
+        if (existing && existing.status !== newStatus) {
+            captureEvent('job_status_changed', { from: existing.status, to: newStatus });
+        }
         setTrackedJobs(prev => prev.map(job => {
             if (job.id === id) {
                 logActivity({ type: 'status_change', company: job.company, role: job.role, from: job.status, to: newStatus });
@@ -288,6 +296,10 @@ export const TrackerProvider: React.FC<{ children: React.ReactNode }> = ({ child
     };
 
     const editJob = (id: string, updatedFields: Partial<TrackedJob>) => {
+        const existing = trackedJobs.find(j => j.id === id);
+        if (existing && updatedFields.status && updatedFields.status !== existing.status) {
+            captureEvent('job_status_changed', { from: existing.status, to: updatedFields.status });
+        }
         setTrackedJobs(prev => prev.map(job => {
             if (job.id === id) {
                 if (updatedFields.status && updatedFields.status !== job.status) {
@@ -312,6 +324,7 @@ export const TrackerProvider: React.FC<{ children: React.ReactNode }> = ({ child
         const job = trackedJobs.find(j => j.id === id);
         if (!job) return;
 
+        captureEvent('job_untracked', { signed_in: Boolean(user) });
         logActivity({ type: 'removed', company: job.company, role: job.role });
         setTrackedJobs(prev => prev.filter(j => j.id !== id));
 
