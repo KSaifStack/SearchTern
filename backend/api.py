@@ -260,8 +260,9 @@ def register_jobs(publish: bool = True) -> None:
     if publish and "ingest" not in existing:
         scheduler.add_job(scheduled_ingest, CronTrigger(minute=0), id="ingest")
     if "digest" not in existing:
-        # 14:20 UTC ≈ 9–10am US Eastern; offset from :00 so it reads a finished publish.
-        scheduler.add_job(scheduled_digest, CronTrigger(hour=14, minute=20), id="digest")
+        # Every 15 minutes. A user is still due only once per 68 hours; this
+        # tick spreads a signup spike over runs and sends first emails fast.
+        scheduler.add_job(scheduled_digest, CronTrigger(minute="*/15"), id="digest")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -1200,9 +1201,10 @@ def foryou_profile_put(
     foryou.upsert_profile(user_id, email, prefs, opt_in)
     # First opt-in should not wait for the 14:20 UTC run. The daily job skips
     # users that are not due, so this is safe to call on every profile save.
-    if opt_in and foryou.smtp_configured():
+    email_ok = foryou.digest_enabled() and foryou.smtp_configured()
+    if opt_in and email_ok:
         background_tasks.add_task(foryou.send_daily_digests, only_user_id=user_id)
-    return {"ok": True, "opt_in": opt_in, "email_configured": foryou.smtp_configured()}
+    return {"ok": True, "opt_in": opt_in, "email_configured": email_ok}
 
 
 @app.get("/foryou/unsubscribe")

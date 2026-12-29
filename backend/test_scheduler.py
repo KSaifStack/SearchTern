@@ -132,6 +132,12 @@ class SchedulerWiringTests(unittest.TestCase):
         self.assertEqual(len(jobs), 1)
         self.assertIs(jobs[0].func, api.scheduled_ingest)
 
+    def test_the_digest_job_ticks_every_fifteen_minutes(self):
+        api.register_jobs()
+        jobs = [job for job in api.scheduler.get_jobs() if job.id == "digest"]
+        self.assertEqual(len(jobs), 1)
+        self.assertIn("*/15", str(jobs[0].trigger))
+
     def test_the_legacy_scraper_is_not_reachable_from_the_scheduler(self):
         with mock.patch("subprocess.run") as subprocess_run, mock.patch.object(
             api.ingest, "ingest", return_value={"status": "published", "published": 1}

@@ -7,6 +7,7 @@ import json
 import os
 import sys
 import unittest
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
@@ -90,6 +91,15 @@ class CadenceTests(unittest.TestCase):
         self.assertIn("last_sent_at < now() - %s::interval", foryou._DUE_SQL)
         self.assertIn("opt_in", foryou._DUE_SQL)
 
+    def test_due_query_skips_active_claims_and_failed_backoff(self):
+        self.assertIn("NOT EXISTS", foryou._DUE_SQL)
+        self.assertIn("c.status = 'sent'", foryou._DUE_SQL)
+        self.assertIn("c.claimed_at >= now() - %s::interval", foryou._DUE_SQL)
+        self.assertIn("c.finished_at >= now() - %s::interval", foryou._DUE_SQL)
+
+    def test_never_sent_users_are_queued_first(self):
+        self.assertIn("ORDER BY last_sent_at ASC NULLS FIRST", foryou._DUE_ORDER)
+
     def test_email_copy_does_not_promise_a_daily_email(self):
         subject, text, body, _ = foryou.render_email(
             [({"company": "Acme", "role": "SWE Intern", "location": "NYC", "link": "https://x"}, ["SWE"])],
@@ -146,7 +156,15 @@ class ClaimTests(unittest.TestCase):
     def test_a_skipped_window_can_be_checked_again(self):
         # Regression: skipped means "nothing to send this window". If it is not
         # reclaimable, the next run can never look again for that user.
-        self.assertIn("IN ('failed', 'skipped')", foryou._CLAIM_SQL)
+        self.assertIn("status = 'skipped'", foryou._CLAIM_SQL)
+
+    def test_a_failed_window_waits_before_it_is_retried(self):
+        # One bad address must not be retried on every 15-minute run.
+        self.assertIn("status = 'failed'", foryou._CLAIM_SQL)
+        self.assertIn(
+            "finished_at < now() - %s::interval",
+            foryou._CLAIM_SQL,
+        )
 
     def test_claim_is_a_single_atomic_statement_with_a_lease(self):
         cur = FakeCursor(rows=[])
@@ -156,7 +174,8 @@ class ClaimTests(unittest.TestCase):
         self.assertIn("RETURNING", sql)
         self.assertEqual(params[0], "user-a")
         self.assertEqual(params[1], foryou._EPOCH)
-        self.assertEqual(params[3], foryou._CLAIM_LEASE)
+        self.assertEqual(params[3], foryou._FAILED_RETRY)
+        self.assertEqual(params[4], foryou._CLAIM_LEASE)
 
     def test_finish_claim_only_closes_its_own_token(self):
         cur = FakeCursor()
@@ -169,11 +188,12 @@ class ClaimTests(unittest.TestCase):
     def test_retention_prunes_old_rows_but_never_active_claims(self):
         cur = FakeCursor()
         result = foryou.cleanup_retention(FakeConnection(cur))
-        first, second = cur.executed
+        first, second, third = cur.executed
         self.assertIn("DELETE FROM foryou_sent", first[0])
         self.assertEqual(first[1], (foryou._RETENTION,))
         self.assertIn("DELETE FROM foryou_digest_claims", second[0])
         self.assertIn("status <> 'sending'", second[0])
+        self.assertIn("DELETE FROM foryou_digest_attempts", third[0])
         self.assertEqual(result, {"sent": 3, "claims": 3})
 
 
@@ -190,12 +210,14 @@ class ClaimStore:
         self.last_sent = {}
         self.pending_sends = 0
         self.expired = False
+        self.failed_ready = True
 
-    def claim(self, user_id, period, token, _lease):
+    def claim(self, user_id, period, token, _retry_after, _lease):
         row = self.rows.get((user_id, period))
         reclaimable = (
             row is None
-            or row["status"] in ("failed", "skipped")
+            or row["status"] == "skipped"
+            or (row["status"] == "failed" and self.failed_ready)
             or (row["status"] == "sending" and self.expired)
         )
         if not reclaimable:
@@ -221,8 +243,8 @@ class ClaimCursor:
         flat = " ".join(sql.split())
         self.executed.append((flat, params))
         if flat.startswith("INSERT INTO foryou_digest_claims"):
-            user, period, token, lease = params
-            won = self.store.claim(user, period, token, lease)
+            user, period, token, retry_after, lease = params
+            won = self.store.claim(user, period, token, retry_after, lease)
             self._rows = [(user,)] if won else []
         elif flat.startswith("UPDATE foryou_digest_claims SET status = %s"):
             status, _error, user, period, token = params
@@ -313,6 +335,15 @@ class NoMatchThenMatchTests(unittest.TestCase):
             self.assertEqual(foryou._deliver_one(row, [self.job()]), "sent")
             self.assertEqual(foryou._deliver_one(row, [self.job()]), "claimed_elsewhere")
         send.assert_called_once()
+
+    def test_a_failed_window_is_not_reclaimed_during_backoff(self):
+        row = self.row()
+        with patch.object(foryou, "_send", side_effect=RuntimeError("550 rejected")):
+            self.assertEqual(foryou._deliver_one(row, [self.job()]), "failed")
+        self.store.failed_ready = False
+        with patch.object(foryou, "_send") as send:
+            self.assertEqual(foryou._deliver_one(row, [self.job()]), "claimed_elsewhere")
+        send.assert_not_called()
 
 
 class DeliveryTests(unittest.TestCase):
@@ -499,6 +530,156 @@ class PeriodKeyTests(unittest.TestCase):
     def test_never_sent_users_claim_the_epoch_window(self):
         self.assertEqual(foryou._EPOCH.tzinfo, timezone.utc)
         self.assertEqual(foryou._EPOCH, datetime(1970, 1, 1, tzinfo=timezone.utc))
+
+
+class DigestSafetyTests(unittest.TestCase):
+    """A signup spike must not hammer SMTP, the provider, or the database."""
+
+    DUE3 = [{"user_id": f"u{i}"} for i in (1, 2, 3)]
+
+    def run_digest(self, due, outcomes=None, attempts_24h=0, db_lock=True, clock=None, **attrs):
+        data_conn = FakeConnection(FakeCursor(rows=[{"n": attempts_24h}] + list(due)))
+        lock_conn = FakeConnection(FakeCursor())
+        results = list(outcomes or [])
+        delivered = []
+
+        def deliver(row, jobs):
+            delivered.append(row["user_id"])
+            return results.pop(0) if results else "sent"
+
+        defaults = dict(
+            _ENABLED=True, _RATE_PER_SEC=1, _MAX_PER_RUN=100, _DAILY_CAP=100, _MAX_SECONDS=600,
+        )
+        defaults.update(attrs)
+        clock_ctx = patch.object(foryou, "time", side_effect=clock) if clock is not None else nullcontext()
+        with patch.multiple(foryou, **defaults), patch.object(
+            foryou, "ensure_tables"
+        ), patch.object(
+            foryou, "cleanup_retention", return_value={"sent": 0, "claims": 0}
+        ), patch.object(
+            foryou, "_lock_connection", return_value=lock_conn
+        ), patch.object(
+            foryou, "_acquire_db_lock", return_value=db_lock
+        ), patch.object(foryou, "_release_db_lock") as release, patch.object(
+            foryou, "_CatalogCandidates", return_value=[]
+        ), patch.object(
+            foryou.read_db, "get_conn", side_effect=[data_conn]
+        ), patch.object(foryou, "_deliver_one", side_effect=deliver        ), patch.object(
+            foryou, "sleep"
+        ) as sleep, patch.object(foryou, "smtp_configured", return_value=True), clock_ctx:
+            result = foryou.send_daily_digests()
+        self.last_lock_conn = lock_conn
+        return result, delivered, sleep, release
+
+    def test_kill_switch_stops_all_digest_sends(self):
+        with patch.object(foryou, "_ENABLED", False), patch.object(foryou.read_db, "get_conn") as conn:
+            result = foryou.send_daily_digests()
+        self.assertEqual(result["skipped"], "digest disabled")
+        conn.assert_not_called()
+
+    def test_an_acquired_lock_is_released_and_its_connection_closed(self):
+        result, _, _, release = self.run_digest(self.DUE3)
+        self.assertEqual(result["sent"], 3)
+        self.assertEqual(release.call_count, 1)
+        self.assertTrue(self.last_lock_conn.closed)
+
+    def test_run_lock_is_released_if_closing_the_lock_connection_raises(self):
+        class BadConn(FakeConnection):
+            def close(self):
+                super().close()
+                raise RuntimeError("boom")
+
+        with patch.multiple(
+            foryou, _ENABLED=True, _RATE_PER_SEC=1, _MAX_PER_RUN=100,
+            _DAILY_CAP=100, _MAX_SECONDS=600,
+        ), patch.object(
+            foryou, "_lock_connection", return_value=BadConn(FakeCursor())
+        ), patch.object(
+            foryou, "_acquire_db_lock", return_value=False
+        ), patch.object(foryou, "smtp_configured", return_value=True):
+            with self.assertRaises(RuntimeError):
+                foryou.send_daily_digests()
+        self.assertTrue(foryou._run_lock.acquire(blocking=False))
+        foryou._run_lock.release()
+
+    def test_rate_zero_disables_sleep(self):
+        result, delivered, sleep, _ = self.run_digest(self.DUE3, _RATE_PER_SEC=0)
+        self.assertEqual(result["sent"], 3)
+        self.assertEqual(len(delivered), 3)
+        sleep.assert_not_called()
+
+    def test_no_match_after_a_send_is_not_paced_again(self):
+        result, _, sleep, _ = self.run_digest(
+            self.DUE3, outcomes=["sent", "no_match", "no_match"]
+        )
+        self.assertEqual(result["sent"], 1)
+        self.assertEqual(result["no_match"], 2)
+        self.assertEqual(len(sleep.call_args_list), 1)
+
+    def test_a_second_worker_skips_while_a_run_is_active(self):
+        result, delivered, _, release = self.run_digest(self.DUE3, db_lock=False)
+        self.assertEqual(result["skipped"], "already running")
+        self.assertEqual(delivered, [])
+        release.assert_not_called()
+
+    def test_lock_connection_is_autocommit(self):
+        class Conn:
+            pass
+
+        conn = Conn()
+        with patch.object(foryou.psycopg2, "connect", return_value=conn):
+            got = foryou._lock_connection()
+        self.assertIs(got, conn)
+        self.assertTrue(conn.autocommit)
+
+    def test_sends_are_paced_by_the_rate_limit(self):
+        result, delivered, sleep, _ = self.run_digest(self.DUE3, _RATE_PER_SEC=2)
+        self.assertEqual(result["sent"], 3)
+        self.assertEqual(delivered, ["u1", "u2", "u3"])
+        self.assertEqual([c.args[0] for c in sleep.call_args_list], [0.5, 0.5])
+
+    def test_per_run_limit_leaves_the_rest_due(self):
+        result, delivered, _, _ = self.run_digest(self.DUE3, _MAX_PER_RUN=2)
+        self.assertEqual(result["sent"], 2)
+        self.assertEqual(result["attempts"], 2)
+        self.assertEqual(result["deferred"], 1)
+        self.assertEqual(delivered, ["u1", "u2"])
+
+    def test_no_match_checks_also_count_toward_the_per_run_limit(self):
+        result, _, sleep, _ = self.run_digest(
+            self.DUE3, outcomes=["no_match"] * 3, _MAX_PER_RUN=2
+        )
+        self.assertEqual(result["no_match"], 2)
+        self.assertEqual(result["attempts"], 0)
+        self.assertEqual(result["deferred"], 1)
+        sleep.assert_not_called()
+
+    def test_time_budget_stops_the_run(self):
+        result, delivered, _, _ = self.run_digest(self.DUE3, clock=[0, 0, 9999])
+        self.assertEqual(result["aborted"], "time budget")
+        self.assertEqual(len(delivered), 1)
+        self.assertEqual(result["deferred"], 2)
+
+    def test_daily_cap_reached_skips_the_run(self):
+        result, delivered, _, _ = self.run_digest([], attempts_24h=100, _DAILY_CAP=100)
+        self.assertEqual(result["skipped"], "daily cap reached")
+        self.assertEqual(result["attempts_24h"], 100)
+        self.assertEqual(delivered, [])
+
+    def test_daily_cap_room_limits_the_batch(self):
+        result, delivered, _, _ = self.run_digest(self.DUE3, attempts_24h=99, _DAILY_CAP=100)
+        self.assertEqual(result["sent"], 1)
+        self.assertEqual(result["deferred"], 2)
+        self.assertEqual(delivered, ["u1"])
+
+    def test_repeated_failures_abort_the_run(self):
+        due = [{"user_id": f"u{i}"} for i in range(10)]
+        result, delivered, _, _ = self.run_digest(due, outcomes=["failed"] * 10)
+        self.assertEqual(result["failed"], 5)
+        self.assertEqual(result["attempts"], 5)
+        self.assertEqual(result["deferred"], 5)
+        self.assertEqual(result["aborted"], "too many failures")
+        self.assertEqual(len(delivered), 5)
 
 
 if __name__ == "__main__":
