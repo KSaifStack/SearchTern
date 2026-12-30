@@ -16,6 +16,7 @@ import { useAuth } from "./components/useAuth"
 // Route-level code splitting. Every page used to be pulled into the one entry
 // bundle, so opening /jobs paid to parse JobDetail, Tracker, Settings and the
 // PDF code before the list could paint.
+const Home = lazy(() => import("./pages/Home"))
 const Landing = lazy(() => import("./pages/Landing"))
 const Jobs = lazy(() => import("./pages/Jobs"))
 const JobDetail = lazy(() => import("./pages/JobDetail"))
@@ -56,7 +57,18 @@ function PostAuthRedirect() {
 function HomeRoute() {
     const { user, loading } = useAuth()
     if (loading) return <div className="page-loading">Loading...</div>
-    if (user) return <Navigate to="/tracker" replace />
+    if (user) {
+        return (
+            <>
+                <RouteMeta meta={{
+                    title: "Dashboard | SearchTern",
+                    description: "Your SearchTern dashboard and recommended opportunities.",
+                    path: "/",
+                }} />
+                <Home />
+            </>
+        )
+    }
     return (
         <>
             <RouteMeta meta={{
@@ -76,7 +88,7 @@ function HomeRoute() {
 }
 
 function RouteFooter() {
-    // Landing already ends with its own footer.
+    // Home and Landing already end with their own footer.
     const { pathname } = useLocation()
     if (pathname === "/") return null
     return <SiteFooter />
