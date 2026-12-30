@@ -326,11 +326,20 @@ app = FastAPI(lifespan=lifespan)
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
+def _cors_origins():
+    raw = os.environ.get("CORS_ORIGINS") or (
+        "https://searchtern.net,https://www.searchtern.net,"
+        "http://localhost:5173,http://127.0.0.1:5173"
+    )
+    return [origin.strip() for origin in raw.split(",") if origin.strip()]
+
+
 #Allows backend to work with vite 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=_cors_origins(),
+    allow_origin_regex=os.environ.get("CORS_ORIGIN_REGEX") or None,
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
     # The frontend runs on a different origin (Vercel → api.searchtern.net), and
@@ -592,10 +601,20 @@ def dataset(request: Request, response: Response, v: str = ""):
 # were deleted jobs and half the live feed had no URL at all.
 @app.get("/sitemap.xml")
 @limiter.limit("10/minute")
-def sitemap(request: Request):
+def sitemap(request: Request, part: int = 0):
     # The published artifact, built from the same rows as every other artifact,
-    # so the sitemap cannot list a job the dataset does not have.
-    body = catalog_repo.repo().sitemap()
+    # so the sitemap cannot list a job the dataset does not have. Over 50,000
+    # URLs, part=0 is a sitemap index and part=1..N are the chunks.
+    if part < 0:
+        raise HTTPException(status_code=404, detail="Not found")
+    repo = catalog_repo.repo()
+    getter = getattr(repo, "sitemap_document", None)
+    if getter is not None:
+        body = getter(part)
+    else:
+        body = repo.sitemap() if part == 0 else None
+    if body is None:
+        raise HTTPException(status_code=404, detail="Not found")
     return Response(content=body, media_type="application/xml",
                     headers={"Cache-Control": "public, max-age=300, s-maxage=3600, must-revalidate"})
 

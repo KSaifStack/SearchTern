@@ -101,20 +101,47 @@
 .fy-title svg { color: var(--accent-color); }
 .fy-muted { color: var(--text-muted); font-size: 13px; margin: 0; }
 
-/* One compact strip for the email control and a one-line profile summary.
-   The rest of the site is single-panel, so this page has no sidebar. */
+/* Compact profile card and stacked email controls in the For You drawer. */
+.fy-profile-card {
+    border: 1px solid var(--border-slate);
+    border-radius: 10px;
+    padding: 10px 12px;
+    margin: 2px 0 12px;
+    background: var(--page-bg);
+}
+.fy-profile-head {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 8px; flex-wrap: wrap; margin-bottom: 6px;
+}
+.fy-profile-label {
+    font-size: 12px; font-weight: 700; color: var(--text-dark);
+}
 .fy-tools {
-    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
-    gap: 8px 20px; margin: 14px 0 4px; padding: 12px 0;
+    display: flex; flex-direction: column; align-items: stretch;
+    gap: 10px; margin: 0 0 4px; padding: 10px 0;
     border-top: 1px solid var(--border-slate); border-bottom: 1px solid var(--border-slate);
 }
-.fy-tools-row { display: flex; align-items: center; gap: 8px; }
+.fy-tools-row {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 10px; min-height: 28px;
+}
+.fy-tools-label {
+    display: inline-flex; align-items: center; gap: 6px;
+    font-size: 13px; font-weight: 500; color: var(--text-dark);
+}
 .fy-tools-icon, .fy-tools-sep { color: var(--text-muted); }
 .fy-tools-row .mantine-Switch-root { margin: 0; }
+.fy-tools-row .mantine-NumberInput-root { margin: 0; }
+.fy-preview-row { justify-content: flex-start; padding-top: 2px; }
 .fy-summary {
-    flex: 1 1 280px; margin: 0; text-align: right;
+    display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical;
+    overflow: hidden; margin: 0; text-align: left;
     font-size: 12px; line-height: 1.5; color: var(--text-muted); overflow-wrap: anywhere;
 }
+.fy-summary.fy-summary-expanded {
+    display: block; -webkit-line-clamp: unset; overflow: visible;
+}
+.fy-summary-toggle { margin-top: 4px; font-size: 12px !important; }
 .fy-loading { padding: 18px 0; }
 
 .fy-row {
@@ -137,9 +164,9 @@
 
 .fy-link-btn,
 .fy-link-btn:hover {
-    background: none; border: none; padding: 0; margin: 0; cursor: pointer; text-align: left;
+    background: none; border: none; padding: 4px 0; margin: 0; cursor: pointer; text-align: left;
     color: var(--accent-color); font: inherit; font-size: 13px; font-weight: 600;
-    box-shadow: none; transform: none; min-height: 0; align-self: flex-start;
+    box-shadow: none; transform: none; min-height: 32px; align-self: flex-start;
 }
 .fy-link-btn:hover { text-decoration: underline; }
 
@@ -162,17 +189,12 @@
 }
 .fy-email-body { padding: 14px 12px; color: var(--text-dark); }
 .fy-email-body p { margin: 0 0 10px; }
-.fy-email-brand { font-weight: 800; font-size: 16px; margin-bottom: 10px; }
+.fy-email-brand { display: flex; align-items: center; gap: 6px; font-weight: 800; font-size: 16px; margin-bottom: 10px; }
+.fy-email-brand img { width: 20px; height: 20px; border-radius: 4px; }
 .fy-email-brand span { color: var(--accent-color); }
 .fy-email-job { border: 1px solid var(--border-slate); border-radius: 8px; padding: 12px; margin-bottom: 10px; display: flex; flex-direction: column; gap: 3px; }
-/* The email strip now holds the switch, a count box and the preview link. Let
-   it wrap onto a second line in the 460px drawer instead of squeezing the
-   switch label into two words. */
-.fy-drawer .fy-tools-row { flex-wrap: wrap; row-gap: 8px; }
 .fy-drawer .fy-tools-row > * { flex: 0 0 auto; }
 .fy-drawer .mantine-Switch-label { white-space: nowrap; }
-.fy-daily-count { display: inline-flex; align-items: center; gap: 6px; }
-.fy-daily-count .mantine-NumberInput-root { margin: 0; }
 .fy-email-company { font-weight: 700; font-size: 14px; }
 .fy-email-why { font-size: 12px; color: var(--accent-color); margin-top: 4px; }
 .fy-email-btn {
@@ -206,6 +228,9 @@
 .fy-drawer-header {
     flex: 0 0 auto;
     position: relative;
+    z-index: 2;
+    padding: 8px 12px;
+    padding-top: calc(8px + env(safe-area-inset-top));
     background: var(--feature-color);
     border-bottom: 1px solid var(--border-slate);
 }
@@ -217,18 +242,31 @@
     -webkit-overflow-scrolling: touch;
     overscroll-behavior: contain;
     touch-action: pan-y;
-    padding-bottom: calc(16px + env(safe-area-inset-bottom));
+    padding: 10px 14px calc(16px + env(safe-area-inset-bottom));
 }
 .fy-drawer-title {
     display: flex; align-items: center; gap: 8px;
     font-size: 16px; font-weight: 800; color: var(--text-dark);
 }
 .fy-drawer-title svg { color: var(--accent-color); }
-.fy-drawer-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
-.fy-drawer-top .fy-summary { flex: 1 1 auto; text-align: left; }
-.fy-drawer-count { margin: 12px 0 0; }
-.fy-drawer .fy-row { padding: 14px 0; }
-.fy-drawer .fy-tools { margin-top: 12px; }
+.fy-drawer-count { margin: 10px 0 0; }
+.fy-drawer .fy-row {
+    grid-template-columns: 28px minmax(0, 1fr);
+    gap: 6px 10px;
+    align-items: start;
+    padding: 12px 0;
+}
+.fy-drawer .fy-row > :first-child { align-self: start; margin-top: 2px; }
+.fy-drawer .fy-row img { width: 28px; height: 28px; object-fit: contain; }
+.fy-drawer .fy-row-company { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fy-drawer .fy-row-role { line-height: 1.35; overflow-wrap: anywhere; }
+.fy-drawer .fy-row-loc { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fy-drawer .fy-row-reasons { gap: 4px; margin-top: 6px; }
+.fy-drawer .fy-row-reasons .mantine-Badge-root {
+    font-size: 10px; height: 18px; padding: 0 6px; text-transform: none;
+}
+.fy-drawer .fy-row-actions { grid-column: 2; gap: 6px; margin-top: 2px; }
+.fy-drawer .fy-tools { margin-top: 0; }
 .fy-drawer .fy-email { max-width: none; }
 
 @media (max-width: 760px) {
@@ -238,8 +276,21 @@
 }
 
 @media (max-width: 560px) {
+    .fy-drawer-header {
+        padding: 6px 12px;
+        padding-top: calc(6px + env(safe-area-inset-top));
+    }
+    .fy-drawer-body { padding: 10px 12px calc(20px + env(safe-area-inset-bottom)); }
+    .fy-profile-card { padding: 9px 10px; margin-bottom: 10px; }
+    .fy-tools { gap: 8px; padding: 8px 0; }
     .fy-row { grid-template-columns: 28px minmax(0, 1fr); }
     .fy-row-actions { grid-column: 2; }
+    .fy-drawer .fy-row { padding: 12px 0; gap: 6px 10px; }
+    .fy-drawer .fy-row-role {
+        display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+    }
+    .fy-drawer .fy-row-actions button { flex: 0 0 auto; }
+    .fy-drawer .fy-link-btn { min-height: 40px; }
 }
 
 /* Prominent For You / match-email prompt on the listings page. */

@@ -33,7 +33,7 @@
 /* ── Dark theme ─────────────────────────────────────────────────────────── */
 [data-theme="dark"] {
     color-scheme: dark;
-    --accent-color: #2d7a4f;
+    --accent-color: #6fcf97;
     --button-color: #3aa76d;
     --button-hover-color: #2d7a4f;
     --font-color: #e8eaed;

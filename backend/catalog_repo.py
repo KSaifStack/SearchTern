@@ -161,6 +161,10 @@ class CatalogRepository:
         with self.active.lease() as snapshot:
             return snapshot.sitemap()
 
+    def sitemap_document(self, part: int = 0) -> bytes | None:
+        with self.active.lease() as snapshot:
+            return snapshot.sitemap_document(part)
+
     @contextmanager
     def candidate_rows(self, limit: int | None = None):
         """Streamed listings for For You ranking, under one lease.

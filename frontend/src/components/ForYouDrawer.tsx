@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Badge, Button, Drawer, NumberInput, Switch } from '@mantine/core'
 import { notifications } from '@mantine/notifications'
@@ -47,7 +47,7 @@ function EmailPreview({ matches, count, to }: { matches: Match<FeedJob>[]; count
         <span><b>Subject:</b> {subject}</span>
       </div>
       <div className="fy-email-body">
-        <div className="fy-email-brand">Search<span>Tern</span></div>
+        <div className="fy-email-brand"><img src="/favicon.png" alt="" width={20} height={20} /> Search<span>Tern</span></div>
         <p>{picked.length === 1 ? "Here's the match we found for you this week:" : `Here are your top ${picked.length} matches from the last few days:`}</p>
         {picked.map(({ job, reasons }) => (
           <div className="fy-email-job" key={`${job.id}-${job.link}`}>
@@ -80,6 +80,8 @@ export default function ForYouDrawer({ opened, onClose, matches, loading }: Prop
   const [shown, setShown] = useState(PAGE)
   const [digestBusy, setDigestBusy] = useState(false)
   const [previewOpen, setPreviewOpen] = useState(false)
+  const [summaryExpanded, setSummaryExpanded] = useState(false)
+  const dailyDraft = useRef<number | string>(profile?.dailyCount ?? DAILY_COUNT_MIN)
 
   const toggleDigest = async (on: boolean) => {
     if (!profile) return
@@ -147,49 +149,66 @@ export default function ForYouDrawer({ opened, onClose, matches, loading }: Prop
         </div>
       ) : (
         <>
-          <div className="fy-drawer-top">
-            <p className="fy-summary" title={profileLine}>{profileLine}</p>
-            <Button
-              variant="default"
-              size="compact-xs"
-              leftSection={<PencilSimpleIcon size={14} />}
-              onClick={openOnboarding}
-              aria-label="Edit your match preferences"
-            >
-              Edit
-            </Button>
+          <div className="fy-profile-card">
+            <div className="fy-profile-head">
+              <span className="fy-profile-label">Your job preferences</span>
+              <Button
+                type="button"
+                variant="default"
+                size="compact-xs"
+                leftSection={<PencilSimpleIcon size={13} />}
+                onClick={openOnboarding}
+              >
+                Edit preferences
+              </Button>
+            </div>
+            <p className={`fy-summary${summaryExpanded ? ' fy-summary-expanded' : ''}`} title={profileLine}>
+              {profileLine}
+            </p>
+            {profileLine.length > 90 && (
+              <button type="button" className="fy-link-btn fy-summary-toggle" aria-expanded={summaryExpanded} onClick={() => setSummaryExpanded(v => !v)}>
+                {summaryExpanded ? 'Show less' : 'Show more'}
+              </button>
+            )}
           </div>
 
           <div className="fy-tools">
             <div className="fy-tools-row">
-              <EnvelopeSimpleIcon size={16} weight="bold" className="fy-tools-icon" aria-hidden="true" />
+              <span className="fy-tools-label">
+                <EnvelopeSimpleIcon size={16} weight="bold" className="fy-tools-icon" aria-hidden="true" />
+                Match emails
+              </span>
               <Switch
                 size="xs"
                 checked={profile.digestOptIn}
                 disabled={digestBusy}
                 onChange={e => toggleDigest(e.currentTarget.checked)}
                 aria-label="Match emails"
-                label={profile.digestOptIn ? 'Match emails on' : 'Match emails off'}
+                label={profile.digestOptIn ? 'Enabled' : 'Off'}
+                labelPosition="left"
               />
-              {profile.digestOptIn && (
-                <span className="fy-daily-count">
-                  <NumberInput
-                    size="xs"
-                    w={62}
-                    min={DAILY_COUNT_MIN}
-                    max={DAILY_COUNT_MAX}
-                    allowDecimal={false}
-                    clampBehavior="strict"
-                    value={profile.dailyCount}
-                    onChange={setDailyCount}
-                    disabled={digestBusy}
-                    aria-label="Matches per email"
-                  />
-                  <span className="fy-muted">per email</span>
-                </span>
-              )}
-              <button className="fy-link-btn" onClick={() => setPreviewOpen(o => !o)}>
-                {previewOpen ? 'Hide preview' : 'Preview the next email'}
+            </div>
+            <div className="fy-tools-row">
+              <label className="fy-tools-label" htmlFor="fy-daily-count">Job matches per email</label>
+              <NumberInput
+                id="fy-daily-count"
+                size="xs"
+                w={64}
+                min={DAILY_COUNT_MIN}
+                max={DAILY_COUNT_MAX}
+                allowDecimal={false}
+                clampBehavior="strict"
+                key={profile.dailyCount}
+                defaultValue={profile.dailyCount}
+                onChange={v => { dailyDraft.current = v }}
+                onBlur={() => { void setDailyCount(dailyDraft.current) }}
+                disabled={digestBusy || !profile.digestOptIn}
+                aria-label="Job matches per email"
+              />
+            </div>
+            <div className="fy-tools-row fy-preview-row">
+              <button type="button" className="fy-link-btn" aria-expanded={previewOpen} onClick={() => setPreviewOpen(o => !o)}>
+                {previewOpen ? 'Hide preview' : 'Preview next email'}
               </button>
             </div>
           </div>
@@ -217,8 +236,8 @@ export default function ForYouDrawer({ opened, onClose, matches, loading }: Prop
                     <CompanyFavicon company={job.company} size={28} />
                     <div className="fy-row-main">
                       <Link to={`/jobs/${job.id}`} className="fy-row-company" onClick={onClose}>{job.company}</Link>
-                      <div className="fy-row-role">{job.role}</div>
-                      <div className="fy-row-loc">{trimLocations(job.location)}</div>
+                      <div className="fy-row-role" title={job.role}>{job.role}</div>
+                      <div className="fy-row-loc" title={trimLocations(job.location)}>{trimLocations(job.location)}</div>
                       <div className="fy-row-reasons">
                         {reasons.map(r => (
                           <Badge key={r} size="xs" variant="light" color={r === 'Sponsors H-1B' ? 'teal' : 'brand'}>{r}</Badge>

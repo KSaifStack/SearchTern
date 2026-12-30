@@ -1,7 +1,11 @@
 export const config = { runtime: "edge" };
 
 const SITE = "https://searchtern.net";
-const API = process.env.VITE_API_URL || "http://127.0.0.1:8000";
+const API = (
+    process.env.API_URL ||
+    process.env.VITE_API_URL ||
+    (process.env.VERCEL_ENV === "production" ? "https://api.searchtern.net" : "http://127.0.0.1:8000")
+).replace(/\/+$/, "");
 const DEFAULT_TITLE = "SearchTern — Software Internship & New-Grad Job Tracker";
 const DEFAULT_DESC = "Find thousands of active software internships and new-grad jobs, then track your applications in one place.";
 
@@ -27,7 +31,7 @@ function isRemote(location: string): boolean {
 }
 
 async function jobMeta(id: string) {
-    const res = await fetch(`${API}/jobs/${id}`);
+    const res = await fetch(`${API}/jobs/${encodeURIComponent(id)}`);
     // 410 = the listing existed and was pulled. Distinct from 404 so the page
     // can answer the same way instead of looking like a bad URL.
     if (!res.ok) return res.status === 410 ? { gone: true } : null;
@@ -35,7 +39,7 @@ async function jobMeta(id: string) {
     const j = data?.result;
     if (!j) return null;
     const desc = `${j.role} in ${j.location || "remote/US"}. Apply directly through ${j.company}.`;
-    const loc = j.location || "";
+    const loc = String(j.location || "");
     const remote = isRemote(loc);
     const parts = loc.split(",").map(p => p.trim());
     const region = remote ? undefined : parts[1] ?? undefined;
@@ -68,7 +72,11 @@ async function jobMeta(id: string) {
 
 export default async function handler(req: Request) {
     const url = new URL(req.url);
-    const id = url.searchParams.get("id") || "";
+    const rawId = url.searchParams.get("id") || "";
+    if (rawId && !/^\d+$/.test(rawId)) {
+        return new Response("Not Found", { status: 404, headers: { "content-type": "text/plain; charset=utf-8" } });
+    }
+    const id = rawId;
 
     const spa = await fetch(`${SITE}/index.html`);
     let html = await spa.text();
@@ -90,10 +98,11 @@ export default async function handler(req: Request) {
     html = html
         .replaceAll(DEFAULT_TITLE, esc(title))
         .replaceAll(DEFAULT_DESC, esc(desc))
-        .replace(`content="${SITE}"`, `content="${pageUrl}"`);
+        .replace(`content="${SITE}"`, `content="${esc(pageUrl)}"`);
 
     if (live) {
-        const headTags = `<link rel="canonical" href="${SITE}/jobs/${id}" />\n<script type="application/ld+json">${JSON.stringify(meta.jsonLd)}</script>`;
+        const jsonLd = JSON.stringify(meta.jsonLd).replace(/</g, "\\u003c");
+        const headTags = `<link rel="canonical" href="${esc(pageUrl)}" />\n<script type="application/ld+json">${jsonLd}</script>`;
         html = html.replace("</head>", `${headTags}\n</head>`);
     }
 
