@@ -12,9 +12,10 @@ What it does, in order:
    refused).
 2. Runs the canonical publication pipeline into a temporary local store. This is
    the same code path the scheduler uses.
-3. Mirrors the published rows into a disposable PostgreSQL ``internships``
-   table, with the same ids the catalog uses. The old read SQL (kept verbatim
-   below, from the pre-migration ``read_db.py``) then runs against it.
+3. Mirrors the published rows into a disposable PostgreSQL
+   ``parity_internships`` scratch table, with the same ids the catalog uses.
+   The old read SQL (kept verbatim below, from the pre-migration ``read_db.py``)
+   then runs against it. It never touches the retired ``internships`` table.
 4. Compares every endpoint the frontend uses: /dataset, /recent, /jobs/<id>,
    /jobs/lookup, /keywords, /location, /company, /count, /sitemap.xml, plus For
    You candidate retrieval and the agent's bounded search.
@@ -59,10 +60,11 @@ OLD_JOB_LIST_COLUMNS = (
     "(description IS NOT NULL AND btrim(description) <> '') AS has_overview"
 )
 OLD_ORDER_BY_FRESHNESS = "ORDER BY date::numeric"
-OLD_BY_LOCATION = f"SELECT {OLD_JOB_LIST_COLUMNS} FROM internships WHERE location ILIKE %s {OLD_ORDER_BY_FRESHNESS}"
-OLD_BY_ROLE = f"SELECT {OLD_JOB_LIST_COLUMNS} FROM internships WHERE role ILIKE %s {OLD_ORDER_BY_FRESHNESS}"
-OLD_BY_COMPANY = f"SELECT {OLD_JOB_LIST_COLUMNS} FROM internships WHERE company ILIKE %s {OLD_ORDER_BY_FRESHNESS}"
-OLD_JOB = "SELECT * FROM internships WHERE id = %s"
+MIRROR_TABLE = "parity_internships"
+OLD_BY_LOCATION = f"SELECT {OLD_JOB_LIST_COLUMNS} FROM {MIRROR_TABLE} WHERE location ILIKE %s {OLD_ORDER_BY_FRESHNESS}"
+OLD_BY_ROLE = f"SELECT {OLD_JOB_LIST_COLUMNS} FROM {MIRROR_TABLE} WHERE role ILIKE %s {OLD_ORDER_BY_FRESHNESS}"
+OLD_BY_COMPANY = f"SELECT {OLD_JOB_LIST_COLUMNS} FROM {MIRROR_TABLE} WHERE company ILIKE %s {OLD_ORDER_BY_FRESHNESS}"
+OLD_JOB = f"SELECT * FROM {MIRROR_TABLE} WHERE id = %s"
 
 # Fields /jobs/<id> must keep returning. ``category_source`` is deliberately not
 # in the list: no frontend or agent code reads it (checked), and the generation
@@ -122,7 +124,7 @@ def load_cache(cache_dir: Path) -> tuple[dict, dict]:
 
 
 def mirror_to_postgres(conn, snapshot) -> float:
-    """Load the published rows into a disposable internships table.
+    """Load the published rows into a disposable parity scratch table.
 
     The rows come from the generation, not from re-staging the feed. Re-staging
     re-derives ``date`` (a "days ago" string) from the clock, and a run that
@@ -130,10 +132,25 @@ def mirror_to_postgres(conn, snapshot) -> float:
     that is really just time passing.
     """
     started = time.monotonic()
-    ingest.ensure_schema(conn)
     with conn.cursor() as cur:
-        cur.execute("TRUNCATE internships RESTART IDENTITY")
-        cur.execute("ALTER TABLE internships ADD COLUMN IF NOT EXISTS ats TEXT")
+        cur.execute(f"""
+            CREATE TABLE IF NOT EXISTS {MIRROR_TABLE} (
+                id BIGINT PRIMARY KEY,
+                company TEXT,
+                role TEXT,
+                location TEXT,
+                date TEXT,
+                link TEXT,
+                type TEXT,
+                season TEXT,
+                ats TEXT,
+                description TEXT,
+                category TEXT,
+                visa_sponsor BOOLEAN DEFAULT FALSE,
+                last_seen_at TIMESTAMPTZ DEFAULT NOW()
+            )
+        """)
+        cur.execute(f"TRUNCATE {MIRROR_TABLE}")
     conn.commit()
     batch = []
     for row in snapshot.iter_full_rows():
@@ -155,7 +172,7 @@ def _insert(conn, rows):
     with conn.cursor() as cur:
         psycopg2.extras.execute_values(
             cur,
-            "INSERT INTO internships (id, company, role, location, date, link, type, season, "
+            f"INSERT INTO {MIRROR_TABLE} (id, company, role, location, date, link, type, season, "
             "ats, description, category, visa_sponsor, last_seen_at) VALUES %s",
             rows,
         )
@@ -261,7 +278,7 @@ def main(argv=None) -> int:
     try:
         report["mirror_seconds"] = mirror_to_postgres(conn, snapshot)
         with conn.cursor() as cur:
-            cur.execute("SELECT count(*) FROM internships")
+            cur.execute(f"SELECT count(*) FROM {MIRROR_TABLE}")
             report["mirrored_rows"] = cur.fetchone()[0]
         check(report["mirrored_rows"] == repository.count(),
               f"mirror {report['mirrored_rows']} vs catalog {repository.count()}")
@@ -271,7 +288,7 @@ def main(argv=None) -> int:
         check(report["count"]["old"] == report["count"]["new"], "/count differs")
 
         # ── /recent ─────────────────────────────────────────────────────────
-        old_recent = pg_all(conn, f"SELECT {OLD_JOB_LIST_COLUMNS} FROM internships {OLD_ORDER_BY_FRESHNESS}")
+        old_recent = pg_all(conn, f"SELECT {OLD_JOB_LIST_COLUMNS} FROM {MIRROR_TABLE} {OLD_ORDER_BY_FRESHNESS}")
         new_recent = repository.recent()
         compare_rows("/recent", old_recent, new_recent)
         # PostgreSQL leaves rows with equal date in no defined order, so compare
@@ -306,7 +323,7 @@ def main(argv=None) -> int:
         rng = random.Random(20261213)
         sample = rng.sample(ids, min(args.sample, len(ids))) + ids[:5] + ids[-5:]
         old_jobs = {row["id"]: row for row in pg_all(
-            conn, "SELECT * FROM internships WHERE id = ANY(%s)", (sorted(set(sample)),))}
+            conn, f"SELECT * FROM {MIRROR_TABLE} WHERE id = ANY(%s)", (sorted(set(sample)),))}
         for job_id in sample:
             compare_job(f"/jobs/{job_id}", old_jobs[job_id], repository.job(job_id))
         check(repository.job(2_000_000_001) is None, "/jobs/<unknown> returned a row")
@@ -316,7 +333,7 @@ def main(argv=None) -> int:
         lookup_ok = 0
         lookup_ids = rng.sample(ids, min(50, len(ids)))
         lookup_rows = {row["id"]: row for row in pg_all(
-            conn, "SELECT * FROM internships WHERE id = ANY(%s)", (sorted(set(lookup_ids)),))}
+            conn, f"SELECT * FROM {MIRROR_TABLE} WHERE id = ANY(%s)", (sorted(set(lookup_ids)),))}
         for job_id in lookup_ids:
             job = old_jobs.get(job_id) or lookup_rows[job_id]
             found = repository.lookup(job["company"], job["role"], job["location"])

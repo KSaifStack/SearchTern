@@ -5,7 +5,7 @@ export interface ForYouContextType {
   /** Signed-in user, or a dev-only guest under `npm run dev`. */
   actorId: string | null
   profile: ForYouProfile | null
-  saveProfile: (p: ForYouProfile) => Promise<{ ok: true } | { ok: false; error: string }>
+  saveProfile: (p: ForYouProfile) => Promise<{ ok: true; emailConfigured: boolean } | { ok: false; error: string }>
   openOnboarding: () => void
 }
 

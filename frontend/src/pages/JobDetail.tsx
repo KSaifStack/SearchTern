@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { useParams, Link, useLocation } from "react-router-dom"
 import { Text, Badge, Divider } from "@mantine/core"
 import { notifications } from "@mantine/notifications"
@@ -7,12 +7,14 @@ import { pullJob, pullCount, pullCompany, type Job } from "../api/internships"
 import { usePageMeta } from "../utils/seo"
 import { useAuth } from "../components/useAuth"
 import { captureEvent } from "../lib/posthog"
+import { nudgeApplied } from "../utils/applyNudge"
 import { useTracker } from "../components/useTracker"
 import { matchCompanyMeta, type CompanyMatch } from "../utils/companyMeta"
 import { activeResumeText, getLocalResumes } from "../services/resumeStorage"
 import { parseLocation } from "../utils/locationFilter"
 import { countryCodeForName } from "../utils/countries"
 import { jobTypeLabel, jsonLdEmploymentType } from "../utils/jobTypes"
+import { formatJobDescription } from "../utils/jobDescription"
 import "../styles/Home.css"
 
 const STALE_DAYS = 21
@@ -55,6 +57,7 @@ function JobDetail() {
     const fetchToken = useRef(0)
     const { user } = useAuth()
     const { addJob, isJobTracked } = useTracker()
+    const descriptionBlocks = useMemo(() => formatJobDescription(job?.description), [job?.description])
     const [hasResume, setHasResume] = useState(false)
     const [listingCount, setListingCount] = useState<number | null>(null)
     const [siblings, setSiblings] = useState<Job[]>([])
@@ -238,10 +241,18 @@ function JobDetail() {
 
             <Divider my={24} />
 
-            {job.description && (
-                <div style={{ marginBottom: 24 }}>
+            {descriptionBlocks.length > 0 && (
+                <div className="job-detail-description" style={{ marginBottom: 24 }}>
                     <Text fw={700} size="lg" c="var(--text-dark)" mb={8}>About this role</Text>
-                    <Text c="var(--text-muted)" size="md" style={{ whiteSpace: 'pre-wrap', lineHeight: 1.6 }}>{job.description}</Text>
+                    {descriptionBlocks.map((block, index) => {
+                        if (block.type === 'heading') return <h3 key={index} className="job-detail-description-heading">{block.text}</h3>
+                        if (block.type === 'list') return (
+                            <ul key={index} className="job-detail-description-list">
+                                {block.items.map((item, itemIndex) => <li key={itemIndex}>{item}</li>)}
+                            </ul>
+                        )
+                        return <p key={index} className="job-detail-description-paragraph">{block.text}</p>
+                    })}
                 </div>
             )}
 
@@ -251,7 +262,10 @@ function JobDetail() {
 
             <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
                 <a href={job.link} target="_blank" rel="noreferrer" className="home-card-link"
-                    onClick={() => captureEvent('job_apply_clicked', { surface: 'job_detail' })}
+                    onClick={() => {
+                        captureEvent('job_apply_clicked', { surface: 'job_detail' })
+                        nudgeApplied(job, isJobTracked(job.company, job.role, job.location ?? ''), addJob, 'job_detail')
+                    }}
                     style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '12px 24px', background: 'var(--button-color)', color: '#fff', borderRadius: 6, fontWeight: 700 }}>
                     Apply on employer site <ArrowUpRight size={18} weight="bold" />
                 </a>

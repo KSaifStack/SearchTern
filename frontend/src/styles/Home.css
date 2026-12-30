@@ -389,3 +389,34 @@ button.home-footer-link:hover {
     font-size: 13px;
     white-space: nowrap;
 }
+
+/* ── Job detail description ─────────────────────────────────── */
+.job-detail-description {
+    color: var(--text-muted);
+    font-size: 15px;
+    line-height: 1.6;
+    max-width: 820px;
+}
+
+.job-detail-description-heading {
+    margin: 20px 0 6px;
+    font-size: 15px;
+    font-weight: 700;
+    color: var(--text-dark);
+}
+
+.job-detail-description-paragraph {
+    margin: 0 0 12px;
+    overflow-wrap: anywhere;
+}
+
+.job-detail-description-list {
+    margin: 0 0 12px;
+    padding-left: 22px;
+    display: grid;
+    gap: 6px;
+}
+
+.job-detail-description-list li {
+    overflow-wrap: anywhere;
+}

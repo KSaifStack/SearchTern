@@ -10,6 +10,7 @@ import { useForYou } from './useForYou'
 import { useTracker } from './useTracker'
 import { CompanyFavicon } from './CompanyFavicon'
 import { trimLocations } from '../utils/locationFilter'
+import { nudgeApplied } from '../utils/applyNudge'
 import { captureEvent } from '../lib/posthog'
 import {
   clampDailyCount, DAILY_COUNT_MAX, DAILY_COUNT_MIN, JOB_TYPE_OPTIONS, ROLE_OPTIONS, WORK_AUTH_OPTIONS,
@@ -89,6 +90,14 @@ export default function ForYouDrawer({ opened, onClose, matches, loading }: Prop
       notifications.show({ title: 'Could not update email setting', message: res.error, color: 'red', icon: <WarningCircleIcon size={18} /> })
     } else {
       captureEvent('foryou_digest_toggled', { enabled: on })
+      if (on && !res.emailConfigured) {
+        notifications.show({
+          title: 'Match emails are on, but delivery is not set up yet',
+          message: 'Your profile is saved. Ask the site admin to configure the email sender before emails can go out.',
+          color: 'orange',
+          icon: <WarningCircleIcon size={18} />,
+        })
+      }
     }
   }
 
@@ -128,7 +137,7 @@ export default function ForYouDrawer({ opened, onClose, matches, loading }: Prop
     >
       {!actorId ? (
         <div className="fy-none">
-          <p>Create a free account and we'll match listings and new-grad roles to your school, grad date and interests.</p>
+          <p>Create a free account and we'll match listings and new-grad roles to your interests and preferences.</p>
           <Button component={Link} to={`/auth?tab=signup&next=${encodeURIComponent('/jobs?forYou=1')}`} size="xs">Create an account</Button>
         </div>
       ) : !profile ? (
@@ -188,7 +197,7 @@ export default function ForYouDrawer({ opened, onClose, matches, loading }: Prop
           {previewOpen && <EmailPreview matches={matches} count={profile.dailyCount} to={digestTo} />}
 
           <p className="fy-muted fy-drawer-count">
-            {loading ? 'Finding matches…' : `${matches.length.toLocaleString()}${matches.length === 200 ? '+' : ''} of ${'the latest'} listings match your profile, best first.`}
+            {loading ? 'Finding matches…' : `${matches.length.toLocaleString()}${matches.length === 200 ? '+' : ''} of the latest listings match your profile, best first.`}
           </p>
 
           {loading ? (
@@ -226,7 +235,17 @@ export default function ForYouDrawer({ opened, onClose, matches, loading }: Prop
                       >
                         {tracked ? 'Saved' : 'Save'}
                       </Button>
-                      <Button size="compact-xs" component="a" href={job.link} target="_blank" rel="noreferrer" onClick={() => captureEvent('job_apply_clicked', { surface: 'foryou' })}>Apply</Button>
+                      <Button
+                        size="compact-xs"
+                        component="a"
+                        href={job.link}
+                        target="_blank"
+                        rel="noreferrer"
+                        onClick={() => {
+                          captureEvent('job_apply_clicked', { surface: 'foryou' })
+                          nudgeApplied(job, tracked, addJob, 'foryou')
+                        }}
+                      >Apply</Button>
                     </div>
                   </article>
                 )

@@ -6,8 +6,8 @@ import { supabase } from '../lib/supabase'
  * optional 3-day match email.
  *
  * Like jobFilterPrefs, guests keep it in localStorage and signed-in users also
- * get a copy in Supabase user_metadata. Only the matching fields (never phone,
- * links or the resume) are sent to the backend for the email digest.
+ * get a copy in Supabase user_metadata. Only the matching fields (never links
+ * or the resume) are sent to the backend for the email digest.
  *
  * The matching tables and scoring below are mirrored in backend/foryou.py.
  * Keep the two in sync so the email picks what the page shows first.
@@ -26,7 +26,6 @@ export interface ForYouProfile {
   roles: string[]
   jobTypes: string[]
   email: string
-  phone: string
   linkedin: string
   links: string[]
   workAuth: WorkAuth
@@ -45,13 +44,81 @@ export const EMPTY_PROFILE: ForYouProfile = {
   roles: [],
   jobTypes: [],
   email: '',
-  phone: '',
   linkedin: '',
   links: [],
   workAuth: '',
   digestOptIn: false,
   dailyCount: 5,
   completedAt: '',
+}
+
+export type ForYouSaveResult = { ok: true; emailConfigured: boolean } | { ok: false; error: string }
+export type ForYouSaveOutcome =
+  | { ok: true; emailConfigured: boolean; commit: true }
+  | { ok: false; error: string; commit: false }
+
+export function onboardingErrors(p: ForYouProfile): string[] {
+  return [
+    ...(p.roles.length ? [] : ['roles']),
+    ...(p.jobTypes.length ? [] : ['jobTypes']),
+    ...(p.metros.length || p.remoteOk ? [] : ['metros']),
+  ]
+}
+
+export function normalizeProfileForSave(p: ForYouProfile, defaultEmail = ''): ForYouProfile {
+  return {
+    ...p,
+    email: p.email.trim() || defaultEmail,
+    college: p.college.trim(),
+    linkedin: p.linkedin.trim(),
+    completedAt: p.completedAt || new Date().toISOString(),
+  }
+}
+
+/** Email backend calls are only needed for an opt-in or to turn an old opt-in off. */
+export function shouldSyncDigest(previous: ForYouProfile | null, next: ForYouProfile): boolean {
+  return next.digestOptIn || Boolean(previous?.digestOptIn)
+}
+
+/** A stored profile owned by a signed-out account must not leak to a guest or another account. */
+export function localProfileUsable(userId: string | null, owner: string | null): boolean {
+  return owner === null || owner === 'guest' || (userId !== null && owner === userId)
+}
+
+export interface ForYouSaveServices {
+  saveAccount: (p: ForYouProfile) => Promise<{ ok: true } | { ok: false; error: string }>
+  syncDigest: (userId: string, email: string, p: ForYouProfile) => Promise<ForYouSaveResult>
+}
+
+/**
+ * Commit only after every required backend succeeds. Digest sync is skipped for
+ * normal preference saves when email is off and was never on. If the account
+ * metadata write fails after digest sync, restore the previous digest state.
+ */
+export async function persistForYouProfile(
+  next: ForYouProfile,
+  previous: ForYouProfile | null,
+  userId: string | null,
+  accountEmail: string,
+  services: ForYouSaveServices,
+): Promise<ForYouSaveOutcome> {
+  if (!userId) return { ok: true, emailConfigured: false, commit: true }
+  const needsSync = shouldSyncDigest(previous, next)
+  let emailConfigured = false
+  if (needsSync) {
+    const digest = await services.syncDigest(userId, accountEmail || next.email, next)
+    if (!digest.ok) return { ok: false, error: digest.error, commit: false }
+    emailConfigured = digest.emailConfigured
+  }
+  const account = await services.saveAccount(next)
+  if (!account.ok) {
+    if (needsSync) {
+      const rollback = previous ?? { ...next, digestOptIn: false }
+      await services.syncDigest(userId, accountEmail || rollback.email, rollback)
+    }
+    return { ok: false, error: account.error, commit: false }
+  }
+  return { ok: true, emailConfigured, commit: true }
 }
 
 export interface RoleOption { value: string; label: string; categories: string[]; keywords: RegExp }
@@ -166,7 +233,6 @@ function sanitize(raw: unknown): ForYouProfile | null {
     roles: strList(r.roles, new Set(ROLE_OPTIONS.map(o => o.value))),
     jobTypes: strList(r.jobTypes, new Set(JOB_TYPE_OPTIONS.map(o => o.value))),
     email: str(r.email),
-    phone: str(r.phone),
     linkedin: str(r.linkedin),
     links: strList(r.links),
     workAuth: WORK_AUTH_OPTIONS.some(o => o.value === auth) ? auth : '',
@@ -178,7 +244,14 @@ function sanitize(raw: unknown): ForYouProfile | null {
 
 export function loadLocalProfile(): ForYouProfile | null {
   try {
-    return sanitize(JSON.parse(localStorage.getItem(LS_KEY) || 'null'))
+    const raw = JSON.parse(localStorage.getItem(LS_KEY) || 'null')
+    const p = sanitize(raw)
+    // Scrub legacy copies without touching the owner marker: an unowned copy
+    // must stay claimable by the first account that signs in.
+    if (p && raw && typeof raw === 'object' && 'phone' in raw) {
+      try { localStorage.setItem(LS_KEY, JSON.stringify(p)) } catch { /* ignore */ }
+    }
+    return p
   } catch {
     return null
   }
@@ -222,10 +295,14 @@ export function accountProfile(user: User): ForYouProfile | null {
   return sanitize(user.user_metadata?.[META_KEY])
 }
 
-export async function saveAccountProfile(p: ForYouProfile): Promise<void> {
-  if (!supabase) return
+export async function saveAccountProfile(p: ForYouProfile): Promise<{ ok: true } | { ok: false; error: string }> {
+  if (!supabase) return { ok: true }
   const { error } = await supabase.auth.updateUser({ data: { [META_KEY]: p } })
-  if (error) console.error('Error saving For You profile to account:', error)
+  if (error) {
+    console.error('Error saving For You profile to account:', error)
+    return { ok: false, error: 'Could not save your profile to your account.' }
+  }
+  return { ok: true }
 }
 
 export function onboardingDismissed(): boolean {
@@ -335,9 +412,13 @@ export function rankJobs<J extends MatchableJob>(jobs: J[], p: ForYouProfile, li
     const m = scoreJob(job, p)
     if (m) out.push(m)
   }
+  const daysOf = (job: J) => {
+    const d = parseFloat(String(job.date))
+    return Number.isFinite(d) ? d : 9999
+  }
   out.sort((a, b) =>
     b.score - a.score ||
-    parseFloat(String(a.job.date)) - parseFloat(String(b.job.date))
+    daysOf(a.job) - daysOf(b.job)
   )
   return out.slice(0, limit)
 }

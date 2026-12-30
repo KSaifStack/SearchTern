@@ -9,11 +9,15 @@ const BASE_URL = import.meta.env.VITE_API_URL || "http://127.0.0.1:8000";
  * production the backend sends to the account's verified email, not the
  * contact email typed into the profile.
  */
+export type SyncDigestResult =
+    | { ok: true; emailConfigured: boolean }
+    | { ok: false; error: string };
+
 export async function syncDigest(
     userId: string,
     email: string,
     profile: ForYouProfile,
-): Promise<{ ok: true } | { ok: false; error: string }> {
+): Promise<SyncDigestResult> {
     try {
         const res = await fetch(`${BASE_URL}/foryou/profile`, {
             method: "PUT",
@@ -33,7 +37,9 @@ export async function syncDigest(
             const body = await res.json().catch(() => null);
             return { ok: false, error: body?.detail ?? `HTTP ${res.status}` };
         }
-        return { ok: true };
+        const body = await res.json().catch(() => null);
+        // Older backends omitted the field; treat only an explicit false as off.
+        return { ok: true, emailConfigured: body?.email_configured !== false };
     } catch (e) {
         return { ok: false, error: e instanceof Error ? e.message : "Network error" };
     }

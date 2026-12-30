@@ -11,8 +11,7 @@ incomplete, from another generation, or served over anything other than HTTPS
 raises ``FeedError`` before a single row is staged. Tokens are only ever sent to
 the API, never to a signed download URL, and never appear in an error message.
 
-See ``docs/feed-contract.md`` for the versioned producer contract and
-``docs/private-feed-api.md`` for the API that returns these manifests.
+See ``docs/feed-contract.md`` for the versioned producer contract.
 """
 
 from __future__ import annotations

@@ -1,11 +1,9 @@
 import { lazy, Suspense, useEffect } from "react"
 import { BrowserRouter, Routes, Route, Navigate, useLocation, useNavigate } from "react-router-dom"
 import { SpeedInsights } from "@vercel/speed-insights/react"
-import { Analytics } from "@vercel/analytics/react"
 import Navbar from "./components/Navbar"
 import SiteFooter from "./components/SiteFooter"
 import ThemeNudge from "./components/ThemeNudge"
-import ChangesNotice from "./components/ChangesNotice"
 import { TrackerProvider } from "./components/TrackerContext"
 import { ForYouProvider } from "./components/ForYouContext"
 import { AgentOverlay } from "./components/AgentOverlay"
@@ -18,7 +16,6 @@ import { useAuth } from "./components/useAuth"
 // Route-level code splitting. Every page used to be pulled into the one entry
 // bundle, so opening /jobs paid to parse JobDetail, Tracker, Settings and the
 // PDF code before the list could paint.
-const Home = lazy(() => import("./pages/Home"))
 const Landing = lazy(() => import("./pages/Landing"))
 const Jobs = lazy(() => import("./pages/Jobs"))
 const JobDetail = lazy(() => import("./pages/JobDetail"))
@@ -45,29 +42,23 @@ function RouteMeta({ meta }: { meta: PageMeta }) {
 function PostAuthRedirect() {
     const { user, loading } = useAuth()
     const navigate = useNavigate()
+    const { pathname } = useLocation()
     useEffect(() => {
-        if (loading || !user) return
+        // OAuth and email confirmation return to /tracker. Only consume the
+        // saved destination there, so a stale entry cannot race a normal login.
+        if (loading || !user || pathname !== '/tracker') return
         const next = consumeAuthDestination()
         if (next) navigate(next, { replace: true })
-    }, [user, loading, navigate])
+    }, [user, loading, navigate, pathname])
     return null
 }
 
 function HomeRoute() {
     const { user, loading } = useAuth()
     if (loading) return <div className="page-loading">Loading...</div>
-    if (user) {
-        return (
-            <>
-                <RouteMeta meta={{
-                    title: "Dashboard | SearchTern",
-                    description: "Your SearchTern dashboard and recommended opportunities.",
-                    path: "/",
-                }} />
-                <Home />
-            </>
-        )
-    }
+    // Signed-in visitors go straight to the live listings instead of a
+    // dashboard with no search, no For You, and no save buttons.
+    if (user) return <Navigate to="/jobs" replace />
     return (
         <>
             <RouteMeta meta={{
@@ -102,7 +93,6 @@ function App() {
                     <div>
                         <Navbar />
                         <ThemeNudge />
-                        <ChangesNotice />
                         <div className="app-content">
                             <ErrorBoundary>
                             <Suspense fallback={null}>
@@ -182,7 +172,6 @@ function App() {
                         <RouteFooter />
                         <AgentOverlay />
                         <SpeedInsights />
-                        <Analytics />
                     </div>
             </ForYouProvider>
                 </TrackerProvider>

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { Button, Divider } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
 import { supabase } from '../lib/supabase';
@@ -25,9 +25,10 @@ const GoogleIcon = () => (
 
 function Auth() {
     const navigate = useNavigate();
+    const location = useLocation();
     const { user } = useAuth();
-    const params = new URLSearchParams(window.location.search);
-    const destination = authDestination(window.location.search);
+    const params = new URLSearchParams(location.search);
+    const destination = authDestination(location.search);
     const [tab, setTab] = useState<Tab>((params.get('tab') as Tab) || 'login');
     const [email, setEmail] = useState('');
     const [password, setPassword] = useState('');
@@ -105,6 +106,8 @@ function Auth() {
             } else {
                 captureEvent('login_succeeded', { method: 'email' });
                 notifications.show({ title: 'Welcome Back!', message: 'Successfully logged in.', color: 'teal', icon: <CheckCircleIcon size={18} weight="fill" /> });
+                // A direct password login must not pick up a stale OAuth destination.
+                forgetAuthDestination();
                 navigate(destination, { replace: true });
             }
         } else {
@@ -115,7 +118,13 @@ function Auth() {
                 return;
             }
             rememberAuthDestination(destination);
-            const { error } = await supabase.auth.signUp({ email, password });
+            const { error } = await supabase.auth.signUp({
+                email,
+                password,
+                // Confirmation lands on /tracker where PostAuthRedirect reads the
+                // saved destination on this device, or the tracker CTAs on another.
+                options: { emailRedirectTo: `${window.location.origin}/tracker` },
+            });
             setLoading(false);
             if (error) {
                 forgetAuthDestination();
@@ -145,7 +154,7 @@ function Auth() {
                     <div className="auth-panel-features">
                         <div className="auth-feature-item">
                             <span className="auth-feature-icon"><MagnifyingGlassIcon weight="bold" /></span>
-                            <span>Search 20,000+ listings</span>
+                            <span>Search 70,000+ listings</span>
                         </div>
                         <div className="auth-feature-item">
                             <span className="auth-feature-icon"><KanbanIcon weight="bold" /></span>

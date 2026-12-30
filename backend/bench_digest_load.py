@@ -75,7 +75,7 @@ def _publish_bench_catalog() -> None:
 
 def reset(conn, size: int) -> None:
     with conn.cursor() as cur:
-        cur.execute("TRUNCATE foryou_profiles, foryou_sent, foryou_digest_claims")
+        cur.execute("TRUNCATE foryou_profiles, foryou_sent, foryou_digest_claims, foryou_digest_attempts")
         rows = [
             (f"user-{index}", f"user{index}@example.test", json.dumps({}), True,
              uuid.uuid4().hex)
@@ -131,9 +131,14 @@ def main(argv=None) -> int:
         print("refusing: database name does not look disposable; pass --i-own-this-db to override")
         return 2
 
-    # The harness never contacts an SMTP server.
+    # The harness never contacts an SMTP server, and it measures the unbounded
+    # loop rather than the production pacing and caps.
     foryou.smtp_configured = lambda: True
     foryou.smtp_problem = lambda: ""
+    foryou._RATE_PER_SEC = 0
+    foryou._MAX_PER_RUN = 10**9
+    foryou._DAILY_CAP = 10**9
+    foryou._MAX_SECONDS = 10**9
     sent: list[str] = []
     foryou._send = lambda to, *rest, **kwargs: sent.append(to)
 
