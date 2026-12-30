@@ -6,8 +6,9 @@ const API = (
     process.env.VITE_API_URL ||
     (process.env.VERCEL_ENV === "production" ? "https://api.searchtern.net" : "http://127.0.0.1:8000")
 ).replace(/\/+$/, "");
-const DEFAULT_TITLE = "SearchTern — Software Internship & New-Grad Job Tracker";
-const DEFAULT_DESC = "Find thousands of active software internships and new-grad jobs, then track your applications in one place.";
+const DEFAULT_TITLE = "SearchTern | Open-Source Listings & New-Grad Tracker";
+const DEFAULT_DESC = "SearchTern pulls listings and new-grad roles directly from company ATS systems and adds H-1B sponsorship data where available. Free, open source, and built to track every application.";
+const DEFAULT_OG_DESC = "Listings straight from company ATS systems, with H-1B sponsorship data where available. Free, open source, and no account needed to browse.";
 
 function esc(s: string) {
     return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -98,6 +99,7 @@ export default async function handler(req: Request) {
     html = html
         .replaceAll(DEFAULT_TITLE, esc(title))
         .replaceAll(DEFAULT_DESC, esc(desc))
+        .replaceAll(DEFAULT_OG_DESC, esc(desc))
         .replace(`content="${SITE}"`, `content="${esc(pageUrl)}"`);
 
     if (live) {
