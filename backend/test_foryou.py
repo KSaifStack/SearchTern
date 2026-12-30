@@ -116,6 +116,13 @@ class CadenceTests(unittest.TestCase):
         self.assertNotIn("today", text.lower())
         self.assertIn("every 3 days", body)
 
+    def test_email_uses_the_brand_logo(self):
+        _, _, body, _ = foryou.render_email(
+            [({"company": "Acme", "role": "SWE Intern", "location": "NYC", "link": "https://x"}, ["SWE"])],
+            "token",
+        )
+        self.assertIn(f'src="{foryou.SITE_URL}/favicon.png"', body)
+
 
 class PreferenceLinkTests(unittest.TestCase):
     """Emails and the unsubscribe page link to /for-you, so the site must serve it."""

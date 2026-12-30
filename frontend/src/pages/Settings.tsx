@@ -329,7 +329,7 @@ const [agentError, setAgentError] = useState<string | null>(null)
                                         <Key size={18} weight="bold" className="settings-key-callout-icon" />
                                         <div className="settings-key-callout-body">
                                             <span className="settings-key-callout-title">Your new agent key: copy it now</span>
-                                            <code className="settings-key-raw">{createdKey.key}</code>
+                                            <code className="settings-key-raw ph-no-capture">{createdKey.key}</code>
                                             <span className="settings-key-callout-warn">
                                                 This is the only time the full key is shown. Store it somewhere safe.
                                             </span>

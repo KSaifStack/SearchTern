@@ -54,11 +54,6 @@ function PostAuthRedirect() {
 }
 
 function HomeRoute() {
-    const { user, loading } = useAuth()
-    if (loading) return <div className="page-loading">Loading...</div>
-    // Signed-in visitors go straight to the live listings instead of a
-    // dashboard with no search, no For You, and no save buttons.
-    if (user) return <Navigate to="/jobs" replace />
     return (
         <>
             <RouteMeta meta={{
@@ -78,7 +73,7 @@ function HomeRoute() {
 }
 
 function RouteFooter() {
-    // Home and Landing already end with their own footer.
+    // Landing already ends with its own footer.
     const { pathname } = useLocation()
     if (pathname === "/") return null
     return <SiteFooter />

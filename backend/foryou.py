@@ -329,6 +329,7 @@ def ensure_tables():
 
 
 def upsert_profile(user_id, email, prefs, opt_in):
+    email = str(email or "").strip().lower()
     ensure_tables()
     conn = read_db.get_conn()
     try:
@@ -455,6 +456,7 @@ def render_email(matches, unsubscribe_token):
     e = html.escape
     unsub_url = f"{API_URL}/foryou/unsubscribe?token={unsubscribe_token}"
     prefs_url = _with_utm(f"{SITE_URL}/for-you")
+    logo_url = f"{SITE_URL}/favicon.png"
     count = len(matches)
     subject = (
         f"New SearchTern match: {matches[0][0].get('company')}"
@@ -492,7 +494,10 @@ def render_email(matches, unsubscribe_token):
     ])
     body = f"""\
 <div style="font-family:Arial,Helvetica,sans-serif;max-width:520px;margin:0 auto;color:#172b4d">
-  <div style="font-weight:800;font-size:20px;margin:16px 0">Search<span style="color:#2d7a4f">Tern</span></div>
+  <div style="margin:16px 0">
+    <img src="{e(logo_url)}" width="36" height="36" alt="SearchTern" style="vertical-align:middle;border:0;width:36px;height:36px;margin-right:10px" />
+    <span style="font-weight:800;font-size:20px;vertical-align:middle">Search<span style="color:#2d7a4f">Tern</span></span>
+  </div>
   <p>{intro}</p>
 {chr(10).join(cards)}
   <p style="font-size:12px;color:#5e6c84;margin-top:20px">

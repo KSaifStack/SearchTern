@@ -730,14 +730,13 @@ type Decision = "pending" | "approved" | "rejected";
 const AGENT_RULES = [
   { icon: <BookmarkSimple size={15} weight="bold" />, label: "Save to tracker" },
   { icon: <ArrowClockwise size={15} weight="bold" />, label: "Update status" },
-  { icon: <PaperPlaneTilt size={15} weight="bold" />, label: "Apply for internship" },
 ];
 
 const AGENT_ACTIVITY = [
   "Scanning new listings…",
   "Matching your saved filters…",
   "Checking approval rules…",
-  "Drafting the application…",
+  "Preparing tracker update…",
 ];
 
 function AgentPanel({ active }: { active: boolean }) {
@@ -770,9 +769,9 @@ function AgentPanel({ active }: { active: boolean }) {
         <div className="lp-agent-status">
           {decision === "pending" && <>1 action awaiting your approval.</>}
           {decision === "approved" && (
-            <>Approved. In the app the agent submits the application, then records it as <strong>Applied</strong>.</>
+            <>Approved. In the app the listing is saved to your tracker as <strong>Saved</strong>. Apply directly on the employer site.</>
           )}
-          {decision === "rejected" && <>Rejected. The agent will not apply, and your tracker stays unchanged.</>}
+          {decision === "rejected" && <>Rejected. Nothing changed in your tracker.</>}
         </div>
 
         {decision === "pending" && (
@@ -788,10 +787,10 @@ function AgentPanel({ active }: { active: boolean }) {
               <PaperPlaneTilt size={16} weight="bold" />
             </span>
             <div className="lp-agent-item-body">
-              <span className="lp-agent-item-title">Apply for internship</span>
+              <span className="lp-agent-item-title">Save to tracker</span>
               <span className="lp-agent-item-desc">
-                Apply for Software Engineer Intern at Microsoft (Redmond, WA) — submits the
-                application, then records it as Applied in your tracker.
+                Save Software Engineer Intern at Microsoft (Redmond, WA) to your tracker as
+                Saved. You apply directly on the employer site.
               </span>
               <span className="lp-agent-item-link">Microsoft listing ↗</span>
             </div>
@@ -815,7 +814,7 @@ function AgentPanel({ active }: { active: boolean }) {
               </span>
               <span className="lp-agent-result-body">
                 {decision === "approved"
-                  ? "Your approval is recorded. This preview does not send anything to the company."
+                  ? "Your approval is recorded. The listing is added as Saved; nothing is sent to the company."
                   : "The proposal was dismissed. It stays in your agent activity."}
               </span>
             </div>
@@ -843,8 +842,8 @@ function AgentPanel({ active }: { active: boolean }) {
             </div>
           ))}
           <p className="lp-agent-foot">
-            Applications stay on Ask: the agent proposes the action and waits for your approval
-            before it submits anything.
+            Actions stay on Ask: the agent proposes a change and waits for your approval
+            before it updates your tracker.
           </p>
         </div>
       </div>

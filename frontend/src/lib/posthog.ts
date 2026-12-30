@@ -15,6 +15,13 @@ export function initPostHog() {
       api_host: host,
       defaults: "2026-08-30",
       person_profiles: "identified_only",
+      respect_dnt: true,
+      session_recording: {
+        maskAllInputs: true,
+        maskTextSelector: ".ph-no-capture, .settings-key-raw",
+        blockSelector: ".ph-no-capture, .settings-key-raw",
+        streamNetworkBody: false,
+      },
     });
     client = posthog;
     for (const fn of queued.splice(0)) fn(posthog);
@@ -37,4 +44,17 @@ export function identifyUser(userId: string) {
 
 export function resetAnalyticsUser() {
   withClient(ph => ph.reset());
+}
+
+export function optOutAnalytics() {
+  withClient(ph => ph.opt_out_capturing());
+}
+
+export function optInAnalytics() {
+  withClient(ph => ph.opt_in_capturing());
+}
+
+export function getAnalyticsOptOut(): boolean | null {
+  if (!token || !client) return null;
+  return client.has_opted_out_capturing();
 }

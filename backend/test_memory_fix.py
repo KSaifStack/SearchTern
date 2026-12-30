@@ -361,6 +361,26 @@ class SitemapTests(unittest.TestCase):
         ids = re.findall(r"/jobs/(\d+)</loc>", body)
         self.assertEqual(sorted(ids, key=int), ["111", "222", "333"])
 
+    def test_large_sitemap_is_split_into_index_and_chunks(self):
+        import catalog
+
+        entries = [
+            f"  <url><loc>https://searchtern.net/jobs/{i}</loc><priority>0.6</priority></url>"
+            for i in range(50001)
+        ]
+        full = (
+            '<?xml version="1.0" encoding="UTF-8"?>\n'
+            '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+            + "\n".join(entries) + "\n</urlset>\n"
+        ).encode()
+        index, chunks = catalog._split_sitemap(full)
+        self.assertIn(b"<sitemapindex", index)
+        self.assertIn(b"https://searchtern.net/sitemap.xml?part=1", index)
+        self.assertIn(b"https://searchtern.net/sitemap.xml?part=2", index)
+        self.assertEqual(len(chunks), 2)
+        self.assertEqual(chunks[0].count(b"<url>"), 50000)
+        self.assertEqual(chunks[1].count(b"<url>"), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -27,6 +27,7 @@ import gzip
 import hashlib
 import json
 import os
+import re
 import shutil
 import sqlite3
 import tempfile
@@ -107,6 +108,7 @@ class Snapshot:
         self._recent: dict | None = None
         self._dataset: dict | None = None
         self._sitemap: bytes | None = None
+        self._sitemap_parts: tuple[bytes, list[bytes]] | None = None
         self._cache_lock = threading.Lock()
 
     # ── lifetime ─────────────────────────────────────────────────────────────
@@ -312,6 +314,44 @@ class Snapshot:
             if self._sitemap is None:
                 self._sitemap = gzip.decompress(self.sitemap_gzip)
             return self._sitemap
+
+    def sitemap_document(self, part: int = 0) -> bytes | None:
+        """Sitemap index/chunk document. Large catalogs split at 50,000 URLs."""
+        with self._cache_lock:
+            if self._sitemap_parts is None:
+                if self._sitemap is None:
+                    self._sitemap = gzip.decompress(self.sitemap_gzip)
+                self._sitemap_parts = _split_sitemap(self._sitemap)
+            index, chunks = self._sitemap_parts
+        if not chunks:
+            return index if part == 0 else None
+        if part == 0:
+            return index
+        if 1 <= part <= len(chunks):
+            return chunks[part - 1]
+        return None
+
+
+def _split_sitemap(full: bytes) -> tuple[bytes, list[bytes]]:
+    """Keep small sitemaps as one file; split larger ones into an index + chunks."""
+    text = full.decode()
+    entries = re.findall(r"  <url>.*?</url>", text)
+    max_urls = 50000
+    if len(entries) <= max_urls:
+        return full, []
+    chunks = [entries[i:i + max_urls] for i in range(0, len(entries), max_urls)]
+    header = '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+    docs = [(header + "\n".join(chunk) + "\n</urlset>\n").encode() for chunk in chunks]
+    index = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+        + "\n".join(
+            f"  <sitemap><loc>{catalog_build.SITE}/sitemap.xml?part={i}</loc></sitemap>"
+            for i in range(1, len(docs) + 1)
+        )
+        + "\n</sitemapindex>\n"
+    ).encode()
+    return index, docs
 
 
 def _etag(body: bytes) -> str:

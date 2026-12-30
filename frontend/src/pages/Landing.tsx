@@ -6,6 +6,7 @@ import { prefersReducedMotion } from "../components/landing/useInView";
 import { TRACKER_STAGES } from "../data/landingDemo";
 import { KOFI_URL } from "../utils/support";
 import { captureEvent } from "../lib/posthog";
+import { useAuth } from "../components/useAuth";
 import "../styles/Table.css";
 import "../styles/Tracker.css";
 import "../styles/landing.css";
@@ -51,7 +52,7 @@ const FEATURES = [
   },
   {
     title: "Your job search, with a little help.",
-    body: "The agent can save roles, update stages, and prepare applications. Applications stay on Ask, so nothing is submitted without your approval.",
+    body: "The agent can search listings, save roles to your tracker, and update stages. Applications are never submitted for you — you apply directly on the employer site.",
   },
 ];
 
@@ -82,6 +83,7 @@ function stackedStageProgress(feature: HTMLElement, copy: HTMLElement, dock: num
 }
 
 function Landing() {
+  const { user } = useAuth();
   const [listingCount, setListingCount] = useState<number | null>(null);
   const [state, setState] = useState(0);
   const [stageIndex, setStageIndex] = useState(0);
@@ -260,11 +262,11 @@ function Landing() {
                   Browse Jobs
                 </Link>
                 <Link
-                  to={`/auth?tab=signup&next=${encodeURIComponent("/jobs?forYou=1")}`}
+                  to={user ? "/jobs?forYou=1" : `/auth?tab=signup&next=${encodeURIComponent("/jobs?forYou=1")}`}
                   className="landing-cta landing-cta-secondary"
-                  onClick={() => captureEvent("landing_cta_clicked", { cta: "get_matched", placement: "hero" })}
+                  onClick={() => captureEvent("landing_cta_clicked", { cta: user ? "open_for_you" : "get_matched", placement: "hero" })}
                 >
-                  Get matched jobs
+                  {user ? "Open For You" : "Get matched jobs"}
                 </Link>
               </div>
             </div>
@@ -381,11 +383,11 @@ function Landing() {
               Browse Jobs
             </Link>
             <Link
-              to={`/auth?tab=signup&next=${encodeURIComponent("/jobs?forYou=1")}`}
+              to={user ? "/jobs?forYou=1" : `/auth?tab=signup&next=${encodeURIComponent("/jobs?forYou=1")}`}
               className="landing-cta landing-cta-secondary"
-              onClick={() => captureEvent("landing_cta_clicked", { cta: "get_started", placement: "footer_banner" })}
+              onClick={() => captureEvent("landing_cta_clicked", { cta: user ? "open_for_you" : "get_started", placement: "footer_banner" })}
             >
-              Get Started
+              {user ? "Open For You" : "Get Started"}
             </Link>
           </div>
         </div>
