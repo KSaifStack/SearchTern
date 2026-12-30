@@ -838,43 +838,13 @@ def latest_status(store) -> dict:
 # ── legacy schema helper ─────────────────────────────────────────────────────
 
 def ensure_schema(conn) -> None:
-    """Create the tables the legacy scraper still owns.
+    """Retired legacy schema helper.
 
-    The full-feed staging tables are no longer created here: the catalog
-    publisher stages on local disk, and ``listing_feed_rows`` has no remaining
-    writer. ``migrations/0003_feed_table_security.sql`` still hardens them in a
-    database that already has them.
+    ``internships``, ``pruned_job_ids``, ``scrape_runs`` and the staging tables
+    are retired (see migrations 0005/0006). This stays as a no-op so old callers
+    cannot recreate them behind the live catalog.
     """
-    with conn.cursor() as cur:
-        cur.execute("""
-            CREATE TABLE IF NOT EXISTS internships (
-                id SERIAL PRIMARY KEY,
-                company TEXT,
-                role TEXT,
-                location TEXT,
-                date TEXT,
-                link TEXT,
-                type TEXT,
-                season TEXT,
-                ats TEXT,
-                description TEXT,
-                category TEXT,
-                visa_sponsor BOOLEAN DEFAULT FALSE,
-                last_seen_at TIMESTAMPTZ DEFAULT NOW(),
-                CONSTRAINT internships_unique_job UNIQUE (company, role, location, link)
-            )
-        """)
-        cur.execute("ALTER TABLE internships ADD COLUMN IF NOT EXISTS category_source TEXT")
-        cur.execute("ALTER TABLE internships ADD COLUMN IF NOT EXISTS visa_sponsor BOOLEAN DEFAULT FALSE")
-        cur.execute("ALTER TABLE internships ADD COLUMN IF NOT EXISTS last_seen_at TIMESTAMPTZ DEFAULT NOW()")
-        cur.execute("""
-            CREATE TABLE IF NOT EXISTS pruned_job_ids (
-                id BIGINT PRIMARY KEY,
-                pruned_at TIMESTAMPTZ DEFAULT NOW()
-            )
-        """)
-        cur.execute("CREATE INDEX IF NOT EXISTS idx_last_seen ON internships(last_seen_at)")
-    conn.commit()
+    return None
 
 
 def main(argv=None) -> int:

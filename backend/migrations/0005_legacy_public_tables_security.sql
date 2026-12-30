@@ -14,6 +14,7 @@ DECLARE
     tables text[] := ARRAY[
         'internships',
         'pruned_job_ids',
+        'scrape_runs',
         'listing_feed_runs',
         'listing_feed_shards',
         'listing_feed_rows',

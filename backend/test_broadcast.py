@@ -67,6 +67,16 @@ class TokenTests(unittest.TestCase):
         with patch.object(broadcast, "BROADCAST_WEBHOOK_SECRET", ""):
             self.assertFalse(broadcast.verify_webhook_token("hook"))
 
+    def test_webhook_headers_accept_bearer_or_direct_secret_only(self):
+        with patch.object(broadcast, "BROADCAST_WEBHOOK_SECRET", "hook"):
+            self.assertTrue(broadcast.verify_webhook_request({"Authorization": "Bearer hook"}))
+            self.assertTrue(broadcast.verify_webhook_request({"x-webhook-secret": "hook"}))
+            self.assertFalse(broadcast.verify_webhook_request({"Authorization": "Bearer wrong"}))
+            self.assertFalse(broadcast.verify_webhook_request({"authorization": "hook"}))
+            self.assertFalse(broadcast.verify_webhook_request({}))
+        with patch.object(broadcast, "BROADCAST_WEBHOOK_SECRET", ""):
+            self.assertFalse(broadcast.verify_webhook_request({"Authorization": "Bearer "}))
+
 
 class RenderTests(unittest.TestCase):
     def test_placeholder_is_replaced(self):
@@ -209,6 +219,7 @@ class BrevoProviderTests(unittest.TestCase):
 class FakeLockCursor:
     def __init__(self):
         self.executed = []
+        self.rowcount = 0
 
     def __enter__(self):
         return self
@@ -266,6 +277,7 @@ class SendBroadcastTests(unittest.TestCase):
         recorded = []
         patches = [
             _env(),
+            patch.object(broadcast, "_lock_connection", side_effect=lambda: FakeLockConn()),
             patch.object(broadcast.read_db, "get_conn", side_effect=lambda: FakeLockConn()),
             patch.object(broadcast, "ensure_tables"),
             patch.object(
@@ -324,8 +336,11 @@ class SendBroadcastTests(unittest.TestCase):
         self.assertEqual(provider.sent, ["a@example.com", "b@example.com"])
         self.assertEqual(summary["sent"], 2)
         self.assertEqual(summary["failed"], 0)
-        self.assertEqual(len(recorded), 2)
-        args, kwargs = recorded[0]
+        self.assertEqual(len(recorded), 4)
+        pre_args, pre_kwargs = recorded[0]
+        self.assertEqual(pre_args[:3], ("camp-1", "a@example.com", "sending"))
+        self.assertEqual(pre_kwargs["delivery_status"], "pending")
+        args, kwargs = recorded[1]
         self.assertEqual(args[:3], ("camp-1", "a@example.com", "sent"))
         self.assertEqual(kwargs["provider"], "brevo")
         self.assertEqual(kwargs["delivery_status"], "accepted")
@@ -341,7 +356,8 @@ class SendBroadcastTests(unittest.TestCase):
                 delivered.add(email)
 
         provider1 = ScriptedProvider()
-        with _env(), patch.object(broadcast.read_db, "get_conn", side_effect=lambda: FakeLockConn()), \
+        with _env(), patch.object(broadcast, "_lock_connection", side_effect=lambda: FakeLockConn()), \
+                patch.object(broadcast.read_db, "get_conn", side_effect=lambda: FakeLockConn()), \
                 patch.object(broadcast, "ensure_tables"), \
                 patch.object(broadcast, "load_delivery_state",
                              return_value=(set(), delivered, 0, {"a@example.com", "b@example.com"})), \
@@ -352,7 +368,8 @@ class SendBroadcastTests(unittest.TestCase):
                 apply=True, recipients=["a@example.com", "b@example.com"], rate=1_000_000,
             )
         provider2 = ScriptedProvider()
-        with _env(), patch.object(broadcast.read_db, "get_conn", side_effect=lambda: FakeLockConn()), \
+        with _env(), patch.object(broadcast, "_lock_connection", side_effect=lambda: FakeLockConn()), \
+                patch.object(broadcast.read_db, "get_conn", side_effect=lambda: FakeLockConn()), \
                 patch.object(broadcast, "ensure_tables"), \
                 patch.object(broadcast, "load_delivery_state",
                              return_value=(set(), delivered, 0, {"a@example.com", "b@example.com"})), \
@@ -380,7 +397,8 @@ class SendBroadcastTests(unittest.TestCase):
         self.assertEqual(summary["failed"], 0)
         self.assertEqual(summary["retries"], 1)
         self.assertEqual(provider.sent, ["a@example.com", "a@example.com"])
-        self.assertEqual(recorded[0][1]["provider_message_id"], "<a@example.com@provider>")
+        self.assertEqual(recorded[0][0][2], "sending")
+        self.assertEqual(recorded[1][1]["provider_message_id"], "<a@example.com@provider>")
 
     def test_exhausted_retryable_failure_records_failure_and_stops(self):
         provider = ScriptedProvider([
@@ -398,7 +416,8 @@ class SendBroadcastTests(unittest.TestCase):
         self.assertEqual(summary["failed"], 1)
         self.assertEqual(summary["sent"], 0)
         self.assertIn("rate limited", summary["stopped_early"])
-        self.assertEqual(recorded[0][0][2], "failed")
+        self.assertEqual(recorded[0][0][2], "sending")
+        self.assertEqual(recorded[1][0][2], "failed")
         self.assertTrue(provider.closed)
 
     def test_non_retryable_failure_continues_to_next_recipient(self):
@@ -415,8 +434,10 @@ class SendBroadcastTests(unittest.TestCase):
         self.assertEqual(summary["failed"], 1)
         self.assertEqual(summary["sent"], 1)
         self.assertEqual(provider.sent, ["a@example.com", "b@example.com"])
-        self.assertEqual(recorded[0][0][2], "failed")
-        self.assertEqual(recorded[1][0][2], "sent")
+        self.assertEqual(recorded[0][0][2], "sending")
+        self.assertEqual(recorded[1][0][2], "failed")
+        self.assertEqual(recorded[2][0][2], "sending")
+        self.assertEqual(recorded[3][0][2], "sent")
 
     def test_fatal_provider_error_stops_run(self):
         provider = ScriptedProvider([
@@ -454,7 +475,8 @@ class SendBroadcastTests(unittest.TestCase):
 
     def test_rate_limit_paces_between_recipients(self):
         provider = ScriptedProvider()
-        with _env(), patch.object(broadcast.read_db, "get_conn", side_effect=lambda: FakeLockConn()), \
+        with _env(), patch.object(broadcast, "_lock_connection", side_effect=lambda: FakeLockConn()), \
+                patch.object(broadcast.read_db, "get_conn", side_effect=lambda: FakeLockConn()), \
                 patch.object(broadcast, "ensure_tables"), \
                 patch.object(broadcast, "load_delivery_state",
                              return_value=(set(), set(), 0, {"a@example.com", "b@example.com"})), \
@@ -469,7 +491,8 @@ class SendBroadcastTests(unittest.TestCase):
 
     def test_mid_run_unsubscribe_skips_recipient(self):
         provider = ScriptedProvider()
-        with _env(), patch.object(broadcast.read_db, "get_conn", side_effect=lambda: FakeLockConn()), \
+        with _env(), patch.object(broadcast, "_lock_connection", side_effect=lambda: FakeLockConn()), \
+                patch.object(broadcast.read_db, "get_conn", side_effect=lambda: FakeLockConn()), \
                 patch.object(broadcast, "ensure_tables"), \
                 patch.object(broadcast, "load_delivery_state",
                              return_value=(set(), set(), 0, {"a@example.com", "b@example.com"})), \
@@ -491,7 +514,7 @@ class SendBroadcastTests(unittest.TestCase):
                 super().__init__()
                 self._cursor.fetchone = lambda: (False,)
 
-        with _env(), patch.object(broadcast.read_db, "get_conn", side_effect=lambda: LockedOut()):
+        with _env(), patch.object(broadcast, "_lock_connection", return_value=LockedOut()):
             with self.assertRaises(RuntimeError) as caught:
                 broadcast.send_broadcast(
                     "camp-1", "Subject", "text", "<p>body</p>",
@@ -628,7 +651,10 @@ class ProviderEventTests(unittest.TestCase):
         result, store, _ = self._process(event)
         self.assertEqual(result, "processed")
         self.assertEqual(store.suppressions, {})
-        self.assertEqual(store.stale_updates, [("delivered", None, "m1@brevo")])
+        self.assertEqual(
+            store.stale_updates,
+            [("m1@brevo", "delivered", None, "m1@brevo", "brevo", "a@example.com")],
+        )
 
     def test_hard_bounce_suppresses_and_updates_status(self):
         event = {
@@ -640,26 +666,33 @@ class ProviderEventTests(unittest.TestCase):
         result, store, _ = self._process(event)
         self.assertEqual(result, "processed")
         self.assertEqual(store.suppressions, {"a@example.com": "hard_bounce"})
-        self.assertEqual(store.stale_updates[0][0], "bounced")
-        self.assertEqual(store.stale_updates[0][1], "mailbox does not exist")
+        self.assertEqual(store.consent_updates, [("a@example.com",)])
+        self.assertEqual(store.stale_updates[0][1], "bounced")
+        self.assertEqual(store.stale_updates[0][2], "mailbox does not exist")
 
     def test_complaint_blocked_and_invalid_email_suppress(self):
         _, store, _ = self._process({"event": "complaint", "email": "a@example.com"})
         self.assertEqual(store.suppressions["a@example.com"], "complaint")
+        self.assertEqual(store.consent_updates, [("a@example.com",)])
         _, store, _ = self._process({"event": "blocked", "email": "b@example.com"})
         self.assertEqual(store.suppressions["b@example.com"], "blocked")
+        self.assertEqual(store.consent_updates, [("b@example.com",)])
         _, store, _ = self._process({"event": "invalid_email", "email": "c@example.com"})
         self.assertEqual(store.suppressions["c@example.com"], "invalid_email")
+        self.assertEqual(store.consent_updates, [("c@example.com",)])
 
-    def test_non_terminal_event_does_not_clobber_terminal_status(self):
+    def test_events_never_clobber_terminal_status_and_support_send_race(self):
         event = {"event": "soft_bounce", "email": "a@example.com", "message-id": "m1", "ts": 5}
         result, store, conn = self._process(event)
         self.assertEqual(result, "processed")
         sql = conn.cursor_obj.executed[-1][0]
         self.assertIn("delivery_status NOT IN ('bounced', 'complaint', 'unsubscribed', 'blocked')", sql)
+        self.assertIn("provider_message_id IS NULL", sql)
+        self.assertIn("lower(email) = %s", sql)
+        self.assertIn("status = 'sending'", sql)
         _, _, conn = self._process({"event": "hard_bounce", "email": "a@example.com", "message-id": "m1", "ts": 6})
         terminal_sql = conn.cursor_obj.executed[-1][0]
-        self.assertNotIn("NOT IN", terminal_sql)
+        self.assertIn("delivery_status NOT IN ('bounced', 'complaint', 'unsubscribed', 'blocked')", terminal_sql)
 
     def test_unsubscribed_event_suppresses_and_clears_consent(self):
         _, store, _ = self._process({"event": "unsubscribed", "email": "a@example.com"})
@@ -710,16 +743,52 @@ class StorageTests(unittest.TestCase):
         with patch.object(broadcast.read_db, "get_conn", return_value=conn), \
                 patch.object(broadcast, "ensure_tables"):
             self.assertTrue(broadcast.record_marketing_consent("A@example.com", True, user_id="u1", source="api"))
-        sql, params = cursor.execute.call_args.args
+        insert = next(
+            call for call in cursor.execute.call_args_list
+            if "INSERT INTO email_marketing_consents" in call.args[0]
+        )
+        sql, params = insert.args
         self.assertIn("INSERT INTO email_marketing_consents", sql)
         self.assertIn("ON CONFLICT (email)", sql)
         self.assertEqual(params, ("a@example.com", "u1", True, "api"))
+        self.assertTrue(any(
+            "DELETE FROM email_suppressions" in call.args[0]
+            and call.args[1] == ("a@example.com",)
+            for call in cursor.execute.call_args_list
+        ))
         conn.commit.assert_called_once()
         conn.close.assert_called_once()
 
     def test_record_marketing_consent_rejects_invalid_address(self):
         self.assertFalse(broadcast.record_marketing_consent("not-an-email", True))
         self.assertFalse(broadcast.record_marketing_consent("", True))
+
+    def test_cleanup_retention_prunes_logs_and_opted_out_consents(self):
+        conn = MagicMock()
+        cursor = conn.cursor.return_value.__enter__.return_value
+        cursor.rowcount = 2
+        result = broadcast.cleanup_retention(conn)
+        statements = [call.args[0] for call in cursor.execute.call_args_list]
+        self.assertTrue(any("DELETE FROM broadcast_events" in s for s in statements))
+        self.assertTrue(any("DELETE FROM broadcast_deliveries" in s for s in statements))
+        self.assertTrue(any("DELETE FROM email_marketing_consents" in s for s in statements))
+        self.assertFalse(any("DELETE FROM email_suppressions" in s for s in statements))
+        self.assertEqual(result, {"events": 2, "deliveries": 2, "consents": 2})
+        conn.commit.assert_called_once()
+
+    def test_record_delivery_preserves_terminal_and_webhook_status(self):
+        conn = MagicMock()
+        cursor = conn.cursor.return_value.__enter__.return_value
+        with patch.object(broadcast.read_db, "get_conn", return_value=conn), \
+                patch.object(broadcast, "ensure_tables"):
+            broadcast._record_delivery(
+                "camp-1", "a@example.com", "sent", provider="brevo",
+                provider_message_id="m1", delivery_status="accepted",
+            )
+        sql = cursor.execute.call_args.args[0]
+        self.assertIn("broadcast_deliveries.delivery_status IN", sql)
+        self.assertIn("EXCLUDED.delivery_status = 'accepted'", sql)
+        self.assertIn("('bounced', 'complaint', 'unsubscribed', 'blocked')", sql)
 
 
 class UnsubscribeRouteTests(unittest.TestCase):
@@ -739,19 +808,27 @@ class UnsubscribeRouteTests(unittest.TestCase):
 
 
 class BroadcastApiTests(unittest.TestCase):
-    def test_webhook_rejects_bad_token(self):
-        with patch.object(broadcast, "verify_webhook_token", return_value=False):
+    def test_webhook_rejects_missing_header_credentials(self):
+        with patch.object(broadcast, "verify_webhook_request", return_value=False):
             response = TestClient(api.app).post(
-                "/email/broadcast/webhook?token=bad", json={"event": "delivered"}
+                "/email/broadcast/webhook", json={"event": "delivered"}
             )
         self.assertEqual(response.status_code, 401)
 
-    def test_webhook_processes_valid_payload(self):
-        with patch.object(broadcast, "verify_webhook_token", return_value=True), patch.object(
+    def test_webhook_rejects_query_string_secret(self):
+        with _env():
+            response = TestClient(api.app).post(
+                "/email/broadcast/webhook?token=webhook-secret", json={"event": "delivered"}
+            )
+        self.assertEqual(response.status_code, 401)
+
+    def test_webhook_processes_valid_payload_from_header(self):
+        with patch.object(broadcast, "verify_webhook_request", return_value=True), patch.object(
             broadcast, "handle_provider_events", return_value={"processed": 1, "duplicates": 0, "ignored": 0}
         ) as handle:
             response = TestClient(api.app).post(
-                "/email/broadcast/webhook?token=hook",
+                "/email/broadcast/webhook",
+                headers={"Authorization": "Bearer hook"},
                 json={"event": "delivered", "email": "a@example.com", "message-id": "m1"},
             )
         self.assertEqual(response.status_code, 200)
@@ -760,11 +837,11 @@ class BroadcastApiTests(unittest.TestCase):
         self.assertEqual(handle.call_args.kwargs["provider"], "brevo")
 
     def test_webhook_rejects_invalid_json(self):
-        with patch.object(broadcast, "verify_webhook_token", return_value=True):
+        with patch.object(broadcast, "verify_webhook_request", return_value=True):
             response = TestClient(api.app).post(
-                "/email/broadcast/webhook?token=hook",
+                "/email/broadcast/webhook",
+                headers={"Authorization": "Bearer hook", "content-type": "application/json"},
                 content=b"not-json",
-                headers={"content-type": "application/json"},
             )
         self.assertEqual(response.status_code, 400)
 
@@ -789,9 +866,10 @@ class BroadcastApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 400)
 
     def test_webhook_rejects_unknown_provider(self):
-        with patch.object(broadcast, "verify_webhook_token", return_value=True):
+        with patch.object(broadcast, "verify_webhook_request", return_value=True):
             response = TestClient(api.app).post(
-                "/email/broadcast/webhook?token=hook&provider=unknown",
+                "/email/broadcast/webhook?provider=unknown",
+                headers={"Authorization": "Bearer hook"},
                 json={"event": "delivered"},
             )
         self.assertEqual(response.status_code, 400)

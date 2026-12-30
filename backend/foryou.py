@@ -26,6 +26,7 @@ from time import sleep, time
 import psycopg2.extras
 
 import catalog_repo
+import email_schema
 import read_db
 
 logger = logging.getLogger(__name__)
@@ -77,8 +78,10 @@ _MAX_SECONDS = _env_positive("DIGEST_MAX_SECONDS", "600", int)
 # outage, throttling). The rest wait for the next run.
 _FAILURE_STOP = 5
 # A failed send is not retried until this long has passed, so one bad address
-# cannot be retried every 15 minutes and burn the daily cap.
+# cannot be retried every 15 minutes and burn the daily cap. The wait grows for
+# each failed attempt and the claim is marked exhausted at _MAX_ATTEMPTS.
 _FAILED_RETRY = os.environ.get("DIGEST_FAILED_RETRY") or "6 hours"
+_MAX_ATTEMPTS = _env_positive("DIGEST_MAX_ATTEMPTS", "3", int)
 # Retention cleanup runs at most this often, and never on the single-user path.
 _PRUNE_EVERY_SECONDS = 3600
 _last_prune = 0.0
@@ -87,6 +90,7 @@ _last_prune = 0.0
 # ingested while they are under 90 days old, so a `foryou_sent` row that old can
 # never block a listing that is still in the feed.
 _RETENTION = os.environ.get("DIGEST_RETENTION") or "90 days"
+_OPTED_OUT_RETENTION = os.environ.get("DIGEST_OPTED_OUT_RETENTION") or "30 days"
 
 # A worker that dies mid-send leaves its claim in `sending`. Another worker may
 # take the claim over after this long, which is also the window in which a crash
@@ -313,64 +317,7 @@ def ensure_tables():
             return
         conn = read_db.get_conn()
         try:
-            with conn.cursor() as cur:
-                cur.execute("""
-                    CREATE TABLE IF NOT EXISTS foryou_profiles (
-                        user_id TEXT PRIMARY KEY,
-                        email TEXT NOT NULL,
-                        prefs JSONB NOT NULL DEFAULT '{}'::jsonb,
-                        opt_in BOOLEAN NOT NULL DEFAULT false,
-                        unsubscribe_token TEXT NOT NULL UNIQUE,
-                        last_sent_at TIMESTAMPTZ,
-                        updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
-                    )
-                """)
-                cur.execute("""
-                    CREATE TABLE IF NOT EXISTS foryou_sent (
-                        user_id TEXT NOT NULL,
-                        fingerprint TEXT NOT NULL,
-                        sent_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-                        PRIMARY KEY (user_id, fingerprint)
-                    )
-                """)
-                # One row per user per digest window. The primary key is what
-                # makes delivery single-winner across replicas; `sending` is a
-                # lease that a crashed worker eventually loses.
-                cur.execute("""
-                    CREATE TABLE IF NOT EXISTS foryou_digest_claims (
-                        user_id TEXT NOT NULL,
-                        period_start TIMESTAMPTZ NOT NULL,
-                        status TEXT NOT NULL DEFAULT 'sending',
-                        claim_token TEXT NOT NULL,
-                        error TEXT,
-                        claimed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-                        finished_at TIMESTAMPTZ,
-                        PRIMARY KEY (user_id, period_start)
-                    )
-                """)
-                # One row per send attempt (sent or failed), so the rolling 24h
-                # cap counts retries of a failed address too.
-                cur.execute("""
-                    CREATE TABLE IF NOT EXISTS foryou_digest_attempts (
-                        id BIGSERIAL PRIMARY KEY,
-                        user_id TEXT NOT NULL,
-                        attempted_at TIMESTAMPTZ NOT NULL DEFAULT now()
-                    )
-                """)
-                # Backend-only tables: RLS on with no policies keeps PostgREST
-                # (anon/authenticated) out, same as the agent tables.
-                for t in (
-                    "foryou_profiles", "foryou_sent", "foryou_digest_claims",
-                    "foryou_digest_attempts",
-                ):
-                    cur.execute(
-                        "SELECT c.relrowsecurity FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
-                        "WHERE n.nspname = 'public' AND c.relname = %s",
-                        (t,),
-                    )
-                    row = cur.fetchone()
-                    if row and not row[0]:
-                        cur.execute(f"ALTER TABLE {t} ENABLE ROW LEVEL SECURITY")
+            email_schema.ensure_email_tables(conn)
             conn.commit()
             _tables_ready = True
             _tables_checked_at = time()
@@ -386,16 +333,31 @@ def upsert_profile(user_id, email, prefs, opt_in):
     conn = read_db.get_conn()
     try:
         with conn.cursor() as cur:
-            cur.execute(
-                """
-                INSERT INTO foryou_profiles (user_id, email, prefs, opt_in, unsubscribe_token)
-                VALUES (%s, %s, %s, %s, %s)
-                ON CONFLICT (user_id) DO UPDATE SET
-                    email = EXCLUDED.email, prefs = EXCLUDED.prefs,
-                    opt_in = EXCLUDED.opt_in, updated_at = now()
-                """,
-                (user_id, email, psycopg2.extras.Json(prefs), bool(opt_in), secrets.token_urlsafe(24)),
-            )
+            if not opt_in:
+                # Opting out is a deletion: do not keep the email, preferences,
+                # send history, or claim rows for a non-opted-in profile.
+                cur.execute("DELETE FROM foryou_profiles WHERE user_id = %s", (user_id,))
+                cur.execute("DELETE FROM foryou_digest_claims WHERE user_id = %s", (user_id,))
+                cur.execute("DELETE FROM foryou_digest_attempts WHERE user_id = %s", (user_id,))
+                cur.execute("DELETE FROM foryou_sent WHERE user_id = %s", (user_id,))
+            else:
+                cur.execute(
+                    """
+                    INSERT INTO foryou_profiles (user_id, email, prefs, opt_in, unsubscribe_token)
+                    VALUES (%s, %s, %s, %s, %s)
+                    ON CONFLICT (user_id) DO UPDATE SET
+                        email = EXCLUDED.email, prefs = EXCLUDED.prefs,
+                        opt_in = EXCLUDED.opt_in, updated_at = now()
+                    """,
+                    (user_id, email, psycopg2.extras.Json(prefs), True, secrets.token_urlsafe(24)),
+                )
+                # Explicit opt-in clears a voluntary unsubscribe suppression;
+                # hard bounces, complaints and blocks stay suppressed.
+                cur.execute(
+                    "DELETE FROM email_suppressions "
+                    "WHERE email = lower(%s) AND reason = 'unsubscribe'",
+                    (email,),
+                )
         conn.commit()
     finally:
         conn.close()
@@ -407,12 +369,31 @@ def unsubscribe(token):
     try:
         with conn.cursor() as cur:
             cur.execute(
-                "UPDATE foryou_profiles SET opt_in = false, updated_at = now() WHERE unsubscribe_token = %s",
+                "DELETE FROM foryou_profiles WHERE unsubscribe_token = %s RETURNING user_id, email",
                 (token,),
             )
-            hit = cur.rowcount > 0
+            row = cur.fetchone()
+            if not row:
+                conn.commit()
+                return False
+            user_id, email = row[0], str(row[1] or "").strip().lower()
+            cur.execute("DELETE FROM foryou_digest_claims WHERE user_id = %s", (user_id,))
+            cur.execute("DELETE FROM foryou_digest_attempts WHERE user_id = %s", (user_id,))
+            cur.execute("DELETE FROM foryou_sent WHERE user_id = %s", (user_id,))
+            # Digest unsubscribe is a global email suppression: broadcasts and
+            # other mail must honor it too.
+            cur.execute(
+                "INSERT INTO email_suppressions (email, reason) VALUES (%s, 'unsubscribe') "
+                "ON CONFLICT (email) DO NOTHING",
+                (email,),
+            )
+            cur.execute(
+                "UPDATE email_marketing_consents SET opted_in = false, updated_at = now() "
+                "WHERE email = %s",
+                (email,),
+            )
         conn.commit()
-        return hit
+        return True
     finally:
         conn.close()
 
@@ -562,9 +543,14 @@ def _send(to, subject, text, body, unsub_url):
 # non-reclaimable claim keyed on their unchanged last_sent_at and stay blocked
 # until retention pruned it, even after new matches appeared.
 _CLAIM_SQL = """
-    INSERT INTO foryou_digest_claims (user_id, period_start, status, claim_token)
-    VALUES (%s, %s, 'sending', %s)
+    INSERT INTO foryou_digest_claims (user_id, period_start, status, claim_token, attempts)
+    VALUES (%s, %s, 'sending', %s, 1)
     ON CONFLICT (user_id, period_start) DO UPDATE SET
+        attempts = CASE
+            WHEN foryou_digest_claims.status = 'failed'
+            THEN foryou_digest_claims.attempts + 1
+            ELSE foryou_digest_claims.attempts
+        END,
         status = 'sending',
         claim_token = EXCLUDED.claim_token,
         claimed_at = now(),
@@ -572,27 +558,35 @@ _CLAIM_SQL = """
         error = NULL
     WHERE foryou_digest_claims.status = 'skipped'
        OR (foryou_digest_claims.status = 'failed'
-           AND foryou_digest_claims.finished_at < now() - %s::interval)
+           AND foryou_digest_claims.attempts < %s
+           AND foryou_digest_claims.finished_at < now()
+               - (%s::interval * GREATEST(foryou_digest_claims.attempts, 1)))
        OR (foryou_digest_claims.status = 'sending'
            AND foryou_digest_claims.claimed_at < now() - %s::interval)
     RETURNING user_id
 """
 
-# Users whose current window has an active claim, a recent failure (backoff),
-# or a sent claim are excluded here, so a cooldown never sits at the front of
-# the queue and burns the per-run budget.
+# Users whose current window is sent/exhausted, active, in failure backoff, or
+# whose address is globally suppressed are excluded here.
 _DUE_SQL = """
     SELECT p.user_id, p.email, p.prefs, p.unsubscribe_token, p.last_sent_at
     FROM foryou_profiles p
     WHERE p.opt_in
       AND (p.last_sent_at IS NULL OR p.last_sent_at < now() - %s::interval)
       AND NOT EXISTS (
+          SELECT 1 FROM email_suppressions s
+          WHERE s.email = lower(p.email)
+      )
+      AND NOT EXISTS (
           SELECT 1 FROM foryou_digest_claims c
           WHERE c.user_id = p.user_id
             AND c.period_start = COALESCE(p.last_sent_at, 'epoch'::timestamptz)
-            AND (c.status = 'sent'
+            AND (c.status IN ('sent', 'exhausted')
                  OR (c.status = 'sending' AND c.claimed_at >= now() - %s::interval)
-                 OR (c.status = 'failed' AND c.finished_at >= now() - %s::interval))
+                 OR (c.status = 'failed' AND c.finished_at >= now()
+                     - (%s::interval * GREATEST(c.attempts, 1)))
+                 OR (c.status = 'skipped'
+                     AND c.claimed_at >= now() - interval '1 hour'))
       )
 """
 # Never-sent (newly opted-in) users go first so a backlog cannot delay their
@@ -642,7 +636,7 @@ def claim_digest(conn, user_id, period_start, claim_token):
     with conn.cursor() as cur:
         cur.execute(
             _CLAIM_SQL,
-            (user_id, period_start, claim_token, _FAILED_RETRY, _CLAIM_LEASE),
+            (user_id, period_start, claim_token, _MAX_ATTEMPTS, _FAILED_RETRY, _CLAIM_LEASE),
         )
         won = cur.fetchone() is not None
     conn.commit()
@@ -653,9 +647,12 @@ def finish_claim(conn, user_id, period_start, claim_token, status, error=None):
     """Close a claim. Only the worker holding the token can close it."""
     with conn.cursor() as cur:
         cur.execute(
-            "UPDATE foryou_digest_claims SET status = %s, finished_at = now(), error = %s "
+            "UPDATE foryou_digest_claims SET status = CASE "
+            "WHEN %s = 'failed' AND attempts >= %s THEN 'exhausted' ELSE %s END, "
+            "finished_at = now(), error = %s "
             "WHERE user_id = %s AND period_start = %s AND claim_token = %s",
-            (status, (error or "")[:500] or None, user_id, period_start, claim_token),
+            (status, _MAX_ATTEMPTS, status, (error or "")[:500] or None,
+             user_id, period_start, claim_token),
         )
     conn.commit()
 
@@ -684,8 +681,20 @@ def cleanup_retention(conn=None):
                 "DELETE FROM foryou_digest_attempts WHERE attempted_at < now() - %s::interval",
                 (_RETENTION,),
             )
+            attempts_deleted = cur.rowcount
+            cur.execute(
+                "DELETE FROM foryou_profiles WHERE opt_in = false "
+                "AND updated_at < now() - %s::interval",
+                (_OPTED_OUT_RETENTION,),
+            )
+            profiles_deleted = cur.rowcount
         conn.commit()
-        return {"sent": sent_deleted, "claims": claims_deleted}
+        return {
+            "sent": sent_deleted,
+            "claims": claims_deleted,
+            "attempts": attempts_deleted,
+            "profiles": profiles_deleted,
+        }
     finally:
         if own:
             conn.close()
@@ -710,6 +719,26 @@ def _deliver_one(row, jobs):
         matches = best_matches(jobs, prefs, already, prefs["dailyCount"])
         if not matches:
             finish_claim(conn, row["user_id"], period, token, "skipped")
+            return "no_match"
+        # The due row was read before this paced run started. Opt-out,
+        # unsubscribe, or a bounce can land while earlier recipients are
+        # sending, so re-check right before this send.
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT 1 FROM foryou_profiles p WHERE p.user_id = %s AND p.opt_in "
+                "AND NOT EXISTS (SELECT 1 FROM email_suppressions s "
+                "WHERE s.email = lower(p.email))",
+                (row["user_id"],),
+            )
+            still_active = cur.fetchone() is not None
+        if not still_active:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "DELETE FROM foryou_digest_claims "
+                    "WHERE user_id = %s AND period_start = %s AND claim_token = %s",
+                    (row["user_id"], period, token),
+                )
+            conn.commit()
             return "no_match"
         try:
             _send(row["email"], *render_email(matches, row["unsubscribe_token"]))

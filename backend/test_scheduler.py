@@ -290,29 +290,28 @@ class ConcurrentIngestTests(unittest.TestCase):
                                gates=Gates(min_unique=1), store=self.store, cache_root=self.cache)
         self.assertEqual(report["status"], "published")
 
-    def test_schema_helper_is_additive_and_no_longer_creates_staging(self):
-        # The full-feed staging tables have no writer left. ensure_schema keeps
-        # the legacy scraper tables working and must not recreate the staging
-        # subsystem behind everyone's back.
+    def test_schema_helper_does_not_recreate_retired_tables(self):
+        # Migration 0006 retires these tables for good. ensure_schema must not
+        # revive them behind the live catalog.
+        retired = (
+            "internships", "pruned_job_ids", "scrape_runs",
+            "listing_feed_rows", "listing_feed_shards",
+            "listing_feed_runs", "listing_feed_provenance",
+        )
         with self.conn.cursor() as cur:
-            cur.execute("ALTER TABLE internships DROP COLUMN IF EXISTS category_source")
-            cur.execute("DROP TABLE IF EXISTS listing_feed_rows, listing_feed_shards, "
-                        "listing_feed_runs, listing_feed_provenance CASCADE")
+            for table in retired:
+                cur.execute(f"DROP TABLE IF EXISTS {table} CASCADE")
         self.conn.commit()
 
         ingest.ensure_schema(self.conn)
 
         with self.conn.cursor() as cur:
             cur.execute(
-                "SELECT 1 FROM information_schema.columns "
-                "WHERE table_name = 'internships' AND column_name = 'category_source'"
-            )
-            self.assertIsNotNone(cur.fetchone(), "ensure_schema must keep the legacy columns")
-            cur.execute(
                 "SELECT tablename FROM pg_tables WHERE schemaname = 'public' "
-                "AND tablename LIKE 'listing_feed_%'"
+                "AND tablename = ANY(%s)",
+                (list(retired),),
             )
-            self.assertEqual(cur.fetchall(), [], "staging tables must not be recreated")
+            self.assertEqual(cur.fetchall(), [], "ensure_schema must not recreate retired tables")
 
 
 if __name__ == "__main__":

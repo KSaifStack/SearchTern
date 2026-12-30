@@ -57,7 +57,16 @@ class _PooledConn:
     def close(self):
         if not self._returned:
             self._returned = True
-            _get_pool().putconn(self._conn)
+            try:
+                # Reset any open/failed transaction before returning the
+                # session to the pool.
+                self._conn.rollback()
+                _get_pool().putconn(self._conn)
+            except Exception:
+                try:
+                    _get_pool().putconn(self._conn, close=True)
+                except Exception:
+                    pass
 
     # Most call sites do `conn = get_conn()` ... `conn.close()` with nothing in
     # between, so a query that raises leaks the pooled connection. The pool is

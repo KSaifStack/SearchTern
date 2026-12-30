@@ -38,6 +38,8 @@ class FakeCursor:
 
     def execute(self, sql, params=None):
         self.executed.append((sql, params))
+        if sql.lstrip().startswith("SELECT 1 FROM foryou_profiles"):
+            self.rows = [(1,)]
         if sql.lstrip().upper().startswith("DELETE"):
             self.rowcount = 3
 
@@ -93,9 +95,14 @@ class CadenceTests(unittest.TestCase):
 
     def test_due_query_skips_active_claims_and_failed_backoff(self):
         self.assertIn("NOT EXISTS", foryou._DUE_SQL)
-        self.assertIn("c.status = 'sent'", foryou._DUE_SQL)
+        self.assertIn("c.status IN ('sent', 'exhausted')", foryou._DUE_SQL)
         self.assertIn("c.claimed_at >= now() - %s::interval", foryou._DUE_SQL)
-        self.assertIn("c.finished_at >= now() - %s::interval", foryou._DUE_SQL)
+        self.assertIn("c.finished_at >= now()", foryou._DUE_SQL)
+        self.assertIn("GREATEST(c.attempts, 1)", foryou._DUE_SQL)
+
+    def test_due_query_skips_globally_suppressed_addresses(self):
+        self.assertIn("FROM email_suppressions", foryou._DUE_SQL)
+        self.assertIn("s.email = lower(p.email)", foryou._DUE_SQL)
 
     def test_never_sent_users_are_queued_first(self):
         self.assertIn("ORDER BY last_sent_at ASC NULLS FIRST", foryou._DUE_ORDER)
@@ -161,10 +168,9 @@ class ClaimTests(unittest.TestCase):
     def test_a_failed_window_waits_before_it_is_retried(self):
         # One bad address must not be retried on every 15-minute run.
         self.assertIn("status = 'failed'", foryou._CLAIM_SQL)
-        self.assertIn(
-            "finished_at < now() - %s::interval",
-            foryou._CLAIM_SQL,
-        )
+        self.assertIn("finished_at < now()", foryou._CLAIM_SQL)
+        self.assertIn("GREATEST(foryou_digest_claims.attempts, 1)", foryou._CLAIM_SQL)
+        self.assertIn("foryou_digest_claims.attempts < %s", foryou._CLAIM_SQL)
 
     def test_claim_is_a_single_atomic_statement_with_a_lease(self):
         cur = FakeCursor(rows=[])
@@ -174,27 +180,33 @@ class ClaimTests(unittest.TestCase):
         self.assertIn("RETURNING", sql)
         self.assertEqual(params[0], "user-a")
         self.assertEqual(params[1], foryou._EPOCH)
-        self.assertEqual(params[3], foryou._FAILED_RETRY)
-        self.assertEqual(params[4], foryou._CLAIM_LEASE)
+        self.assertEqual(params[3], foryou._MAX_ATTEMPTS)
+        self.assertEqual(params[4], foryou._FAILED_RETRY)
+        self.assertEqual(params[5], foryou._CLAIM_LEASE)
 
-    def test_finish_claim_only_closes_its_own_token(self):
+    def test_finish_claim_only_closes_its_own_token_and_exhausts_bounded_retries(self):
         cur = FakeCursor()
         foryou.finish_claim(FakeConnection(cur), "user-a", foryou._EPOCH, "tok", "failed", "boom")
         sql, params = cur.executed[0]
         self.assertIn("claim_token = %s", sql)
+        self.assertIn("THEN 'exhausted'", sql)
         self.assertEqual(params[0], "failed")
+        self.assertEqual(params[1], foryou._MAX_ATTEMPTS)
         self.assertEqual(params[-1], "tok")
 
-    def test_retention_prunes_old_rows_but_never_active_claims(self):
+    def test_retention_prunes_old_rows_and_opted_out_profiles(self):
         cur = FakeCursor()
         result = foryou.cleanup_retention(FakeConnection(cur))
-        first, second, third = cur.executed
+        first, second, third, fourth = cur.executed
         self.assertIn("DELETE FROM foryou_sent", first[0])
         self.assertEqual(first[1], (foryou._RETENTION,))
         self.assertIn("DELETE FROM foryou_digest_claims", second[0])
         self.assertIn("status <> 'sending'", second[0])
         self.assertIn("DELETE FROM foryou_digest_attempts", third[0])
-        self.assertEqual(result, {"sent": 3, "claims": 3})
+        self.assertIn("DELETE FROM foryou_profiles", fourth[0])
+        self.assertIn("opt_in = false", fourth[0])
+        self.assertEqual(fourth[1], (foryou._OPTED_OUT_RETENTION,))
+        self.assertEqual(result, {"sent": 3, "claims": 3, "attempts": 3, "profiles": 3})
 
 
 class ClaimStore:
@@ -211,18 +223,23 @@ class ClaimStore:
         self.pending_sends = 0
         self.expired = False
         self.failed_ready = True
+        self.profile_active = True
 
-    def claim(self, user_id, period, token, _retry_after, _lease):
+    def claim(self, user_id, period, token, max_attempts, _retry_after, _lease):
         row = self.rows.get((user_id, period))
         reclaimable = (
             row is None
             or row["status"] == "skipped"
-            or (row["status"] == "failed" and self.failed_ready)
+            or (row["status"] == "failed" and self.failed_ready
+                and row.get("attempts", 1) < max_attempts)
             or (row["status"] == "sending" and self.expired)
         )
         if not reclaimable:
             return False
-        self.rows[(user_id, period)] = {"status": "sending", "token": token}
+        attempts = row.get("attempts", 1) if row else 1
+        if row and row["status"] == "failed":
+            attempts += 1
+        self.rows[(user_id, period)] = {"status": "sending", "token": token, "attempts": attempts}
         return True
 
 
@@ -243,14 +260,24 @@ class ClaimCursor:
         flat = " ".join(sql.split())
         self.executed.append((flat, params))
         if flat.startswith("INSERT INTO foryou_digest_claims"):
-            user, period, token, retry_after, lease = params
-            won = self.store.claim(user, period, token, retry_after, lease)
+            user, period, token, max_attempts, retry_after, lease = params
+            won = self.store.claim(user, period, token, max_attempts, retry_after, lease)
             self._rows = [(user,)] if won else []
-        elif flat.startswith("UPDATE foryou_digest_claims SET status = %s"):
-            status, _error, user, period, token = params
+        elif flat.startswith("SELECT 1 FROM foryou_profiles"):
+            self._rows = [(1,)] if self.store.profile_active else []
+        elif flat.startswith("DELETE FROM foryou_digest_claims"):
+            user, period, token = params
             row = self.store.rows.get((user, period))
             if row and row["token"] == token:
-                row["status"] = status
+                self.store.rows.pop((user, period), None)
+        elif flat.startswith("UPDATE foryou_digest_claims SET status = CASE"):
+            status, max_attempts, _status_again, _error, user, period, token = params
+            row = self.store.rows.get((user, period))
+            if row and row["token"] == token:
+                row["status"] = (
+                    "exhausted" if status == "failed" and row.get("attempts", 1) >= max_attempts
+                    else status
+                )
         elif "status = 'sent'" in flat:
             user, period, token = params
             row = self.store.rows.get((user, period))
@@ -326,6 +353,13 @@ class NoMatchThenMatchTests(unittest.TestCase):
         with patch.object(foryou, "_send"):
             foryou._deliver_one(self.row(), [])
         self.assertIsNone(self.store.last_sent.get("user-a"))
+
+    def test_opt_out_after_the_due_snapshot_cancels_send_and_releases_claim(self):
+        self.store.profile_active = False
+        with patch.object(foryou, "_send") as send:
+            self.assertEqual(foryou._deliver_one(self.row(), [self.job()]), "no_match")
+        send.assert_not_called()
+        self.assertEqual(self.store.rows, {})
 
     def test_a_sent_window_is_not_reclaimed(self):
         # Both workers read the profile before either write, so both derive the
@@ -680,6 +714,148 @@ class DigestSafetyTests(unittest.TestCase):
         self.assertEqual(result["deferred"], 5)
         self.assertEqual(result["aborted"], "too many failures")
         self.assertEqual(len(delivered), 5)
+
+
+class ProfileDeletionTests(unittest.TestCase):
+    def test_opt_out_deletes_profile_and_digest_history(self):
+        cur = FakeCursor()
+        with patch.object(foryou, "ensure_tables"), patch.object(
+            foryou.read_db, "get_conn", return_value=FakeConnection(cur)
+        ):
+            foryou.upsert_profile("user-a", "a@example.com", {"roles": ["swe"]}, False)
+        sqls = [sql for sql, _ in cur.executed]
+        self.assertTrue(any("DELETE FROM foryou_profiles" in s for s in sqls))
+        self.assertTrue(any("DELETE FROM foryou_digest_claims" in s for s in sqls))
+        self.assertTrue(any("DELETE FROM foryou_digest_attempts" in s for s in sqls))
+        self.assertTrue(any("DELETE FROM foryou_sent" in s for s in sqls))
+        self.assertFalse(any("INSERT INTO foryou_profiles" in s for s in sqls))
+
+    def test_opt_in_upserts_profile(self):
+        cur = FakeCursor()
+        with patch.object(foryou, "ensure_tables"), patch.object(
+            foryou.read_db, "get_conn", return_value=FakeConnection(cur)
+        ):
+            foryou.upsert_profile("user-a", "a@example.com", {}, True)
+        self.assertIn("INSERT INTO foryou_profiles", cur.executed[0][0])
+        self.assertTrue(cur.executed[0][1][3])
+        self.assertTrue(any(
+            "DELETE FROM email_suppressions" in sql and "reason = 'unsubscribe'" in sql
+            for sql, _ in cur.executed
+        ))
+
+    def test_unsubscribe_deletes_profile_and_suppresses_globally(self):
+        cur = FakeCursor(rows=[("user-a", "A@Example.com")])
+        with patch.object(foryou, "ensure_tables"), patch.object(
+            foryou.read_db, "get_conn", return_value=FakeConnection(cur)
+        ):
+            self.assertTrue(foryou.unsubscribe("tok"))
+        sqls = [sql for sql, _ in cur.executed]
+        self.assertTrue(any("DELETE FROM foryou_profiles WHERE unsubscribe_token" in s for s in sqls))
+        self.assertTrue(any("INSERT INTO email_suppressions" in s for s in sqls))
+        self.assertTrue(any("UPDATE email_marketing_consents" in s for s in sqls))
+
+    def test_unsubscribe_of_missing_token_returns_false(self):
+        cur = FakeCursor(rows=[])
+        with patch.object(foryou, "ensure_tables"), patch.object(
+            foryou.read_db, "get_conn", return_value=FakeConnection(cur)
+        ):
+            self.assertFalse(foryou.unsubscribe("missing"))
+
+
+class ApiAuthTests(unittest.TestCase):
+    def setUp(self):
+        self.client = TestClient(api.app)
+        self.headers = {"X-API-Key": api.API_KEY}
+        limiter = patch.object(api.limiter, "enabled", False)
+        limiter.start()
+        self.addCleanup(limiter.stop)
+
+    def test_profile_requires_a_session_when_supabase_is_configured(self):
+        with patch.object(api, "_supabase_configured", return_value=True):
+            response = self.client.put(
+                "/foryou/profile",
+                headers=self.headers,
+                json={"user_id": "u1", "email": "a@example.com", "opt_in": False, "prefs": {}},
+            )
+        self.assertEqual(response.status_code, 401)
+
+    def test_profile_requires_a_verified_session_email(self):
+        with patch.object(api, "_supabase_configured", return_value=True), patch.object(
+            api, "enforce_signin", return_value=None
+        ), patch.object(api.foryou, "upsert_profile") as upsert:
+            response = self.client.put(
+                "/foryou/profile",
+                headers=self.headers,
+                json={"user_id": "u1", "email": "a@example.com", "opt_in": True, "prefs": {}},
+            )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("no email", response.json()["detail"].lower())
+        upsert.assert_not_called()
+
+    def test_profile_opt_out_is_allowed_without_a_session_email(self):
+        with patch.object(api, "_supabase_configured", return_value=True), patch.object(
+            api, "enforce_signin", return_value=None
+        ), patch.object(api.foryou, "upsert_profile") as upsert:
+            response = self.client.put(
+                "/foryou/profile",
+                headers=self.headers,
+                json={"user_id": "u1", "opt_in": False, "prefs": {}},
+            )
+        self.assertEqual(response.status_code, 200)
+        upsert.assert_called_once()
+        self.assertFalse(upsert.call_args.args[3])
+
+    def test_profile_uses_verified_email_and_never_body_email(self):
+        with patch.object(api, "_supabase_configured", return_value=True), patch.object(
+            api, "enforce_signin", return_value="verified@example.com"
+        ), patch.object(api.foryou, "digest_enabled", return_value=False), patch.object(
+            api.foryou, "upsert_profile"
+        ) as upsert:
+            response = self.client.put(
+                "/foryou/profile",
+                headers=self.headers,
+                json={
+                    "user_id": "u1",
+                    "email": "attacker@example.com",
+                    "opt_in": False,
+                    "prefs": {"roles": ["swe"]},
+                },
+            )
+        self.assertEqual(response.status_code, 200)
+        upsert.assert_called_once()
+        args = upsert.call_args.args
+        self.assertEqual(args[0], "u1")
+        self.assertEqual(args[1], "verified@example.com")
+        self.assertFalse(args[3])
+
+    def test_digest_trigger_rejects_missing_or_public_key_only(self):
+        with patch.object(api, "DIGEST_TRIGGER_SECRET", "trigger-secret"), patch.object(
+            api.foryou, "send_daily_digests"
+        ) as run:
+            response = self.client.post("/foryou/digest/run", headers=self.headers)
+        self.assertEqual(response.status_code, 401)
+        run.assert_not_called()
+
+    def test_digest_trigger_rejects_wrong_secret(self):
+        with patch.object(api, "DIGEST_TRIGGER_SECRET", "trigger-secret"), patch.object(
+            api.foryou, "send_daily_digests"
+        ) as run:
+            response = self.client.post(
+                "/foryou/digest/run", headers={"X-Digest-Secret": "wrong"}
+            )
+        self.assertEqual(response.status_code, 401)
+        run.assert_not_called()
+
+    def test_digest_trigger_accepts_server_secret_header(self):
+        with patch.object(api, "DIGEST_TRIGGER_SECRET", "trigger-secret"), patch.object(
+            api.foryou, "send_daily_digests", return_value={"sent": 0}
+        ) as run:
+            response = self.client.post(
+                "/foryou/digest/run", headers={"X-Digest-Secret": "trigger-secret"}
+            )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"result": {"sent": 0}})
+        run.assert_called_once()
 
 
 if __name__ == "__main__":

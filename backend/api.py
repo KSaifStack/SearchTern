@@ -3,6 +3,7 @@ from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request, H
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
@@ -10,6 +11,7 @@ from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 from dotenv import load_dotenv
 import threading
+import hmac
 import hashlib
 import time
 import sys
@@ -38,6 +40,7 @@ load_dotenv()
 API_KEY = os.environ.get("API_KEY")
 if not API_KEY:
     raise RuntimeError("API_KEY not set in environment")
+DIGEST_TRIGGER_SECRET = os.environ.get("DIGEST_TRIGGER_SECRET") or ""
 
 # Optional — lets agents READ the user's tracker via Supabase (tracked_jobs table).
 SUPABASE_URL = os.environ.get("SUPABASE_URL")
@@ -95,7 +98,8 @@ def enforce_signin(request: Request, user_id: str):
             timeout=10,
         )
         body = (resp.json() or {}) if resp.status_code == 200 else {}
-        sub, email = body.get("id"), body.get("email")
+        sub = body.get("id")
+        email = body.get("email") if body.get("email_confirmed_at") else None
     except requests.RequestException:
         sub, email = None, None
     with _SIGNIN_CACHE_LOCK:
@@ -153,6 +157,14 @@ def _active_resume_name(user_id):
 def verify_key(x_api_key: str = Header(...)):
     if x_api_key != API_KEY:
         raise HTTPException(status_code=403, detail="Forbidden")
+
+
+def _digest_trigger_authorized(request: Request) -> bool:
+    """Manual digest triggers need a server-only secret, not the public API key."""
+    supplied = (request.headers.get("X-Digest-Secret") or "").strip()
+    if not DIGEST_TRIGGER_SECRET or not supplied:
+        return False
+    return hmac.compare_digest(supplied.encode(), DIGEST_TRIGGER_SECRET.encode())
 
 def get_agent_identity(authorization: str = Header(None)):
     """Resolve a user's personal agent key (Bearer token) to their user_id."""
@@ -1193,11 +1205,14 @@ def foryou_profile_put(
     if not user_id:
         raise HTTPException(status_code=400, detail="user_id is required.")
     verified_email = enforce_signin(request, user_id)
-    email = (verified_email or str(payload.get("email") or "")).strip()
-    if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email) or len(email) > 254:
-        raise HTTPException(status_code=400, detail="A valid email is required.")
-    prefs = foryou.sanitize_prefs(payload.get("prefs"))
     opt_in = payload.get("opt_in") is True
+    email = (verified_email or str(payload.get("email") or "")).strip()
+    if opt_in:
+        if _supabase_configured() and not verified_email:
+            raise HTTPException(status_code=400, detail="Session has no email address.")
+        if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email) or len(email) > 254:
+            raise HTTPException(status_code=400, detail="A valid email is required.")
+    prefs = foryou.sanitize_prefs(payload.get("prefs"))
     foryou.upsert_profile(user_id, email, prefs, opt_in)
     # First opt-in should not wait for the 14:20 UTC run. The daily job skips
     # users that are not due, so this is safe to call on every profile save.
@@ -1209,7 +1224,7 @@ def foryou_profile_put(
 
 @app.get("/foryou/unsubscribe")
 @app.post("/foryou/unsubscribe")
-@limiter.limit("10/minute")
+@limiter.limit("120/minute")
 def foryou_unsubscribe(request: Request, token: str = ""):
     ok = bool(token) and foryou.unsubscribe(token)
     msg = "You're unsubscribed from SearchTern match emails." if ok else "That unsubscribe link isn't valid."
@@ -1262,22 +1277,24 @@ def email_marketing_consent(
 
 @app.post("/email/broadcast/webhook")
 @limiter.limit("600/minute")
-async def email_broadcast_webhook(request: Request, token: str = "", provider: str = "brevo"):
+async def email_broadcast_webhook(request: Request, provider: str = "brevo"):
     """Provider delivery/bounce/complaint/unsubscribe webhook."""
-    if not broadcast.verify_webhook_token(token):
-        raise HTTPException(status_code=401, detail="invalid webhook token")
+    if not broadcast.verify_webhook_request(request.headers):
+        raise HTTPException(status_code=401, detail="invalid webhook credentials")
     if not broadcast.supports_events(provider):
         raise HTTPException(status_code=400, detail="unknown webhook provider")
     try:
         payload = await request.json()
     except Exception:
         raise HTTPException(status_code=400, detail="invalid JSON body")
-    return broadcast.handle_provider_events(payload, provider=provider)
+    return await run_in_threadpool(broadcast.handle_provider_events, payload, provider=provider)
 
 
 @app.post("/foryou/digest/run")
 @limiter.limit("2/minute")
-def foryou_digest_run(request: Request, verified=Depends(verify_key)):
-    """Manual trigger. The scheduler calls it every morning; each user is only
-    due once _RESEND_AFTER has passed since their last successful send."""
+def foryou_digest_run(request: Request):
+    """Manual trigger. The scheduler runs in-process every 15 minutes; this
+    endpoint needs the server-only DIGEST_TRIGGER_SECRET header."""
+    if not _digest_trigger_authorized(request):
+        raise HTTPException(status_code=401, detail="valid digest trigger secret required")
     return {"result": foryou.send_daily_digests()}

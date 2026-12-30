@@ -52,6 +52,75 @@ export const EMPTY_PROFILE: ForYouProfile = {
   completedAt: '',
 }
 
+export type ForYouSaveResult = { ok: true; emailConfigured: boolean } | { ok: false; error: string }
+export type ForYouSaveOutcome =
+  | { ok: true; emailConfigured: boolean; commit: true }
+  | { ok: false; error: string; commit: false }
+
+export function onboardingErrors(p: ForYouProfile): string[] {
+  return [
+    ...(p.roles.length ? [] : ['roles']),
+    ...(p.jobTypes.length ? [] : ['jobTypes']),
+    ...(p.metros.length || p.remoteOk ? [] : ['metros']),
+  ]
+}
+
+export function normalizeProfileForSave(p: ForYouProfile, defaultEmail = ''): ForYouProfile {
+  return {
+    ...p,
+    email: p.email.trim() || defaultEmail,
+    college: p.college.trim(),
+    linkedin: p.linkedin.trim(),
+    completedAt: p.completedAt || new Date().toISOString(),
+  }
+}
+
+/** Email backend calls are only needed for an opt-in or to turn an old opt-in off. */
+export function shouldSyncDigest(previous: ForYouProfile | null, next: ForYouProfile): boolean {
+  return next.digestOptIn || Boolean(previous?.digestOptIn)
+}
+
+/** A stored profile owned by a signed-out account must not leak to a guest or another account. */
+export function localProfileUsable(userId: string | null, owner: string | null): boolean {
+  return owner === null || owner === 'guest' || (userId !== null && owner === userId)
+}
+
+export interface ForYouSaveServices {
+  saveAccount: (p: ForYouProfile) => Promise<{ ok: true } | { ok: false; error: string }>
+  syncDigest: (userId: string, email: string, p: ForYouProfile) => Promise<ForYouSaveResult>
+}
+
+/**
+ * Commit only after every required backend succeeds. Digest sync is skipped for
+ * normal preference saves when email is off and was never on. If the account
+ * metadata write fails after digest sync, restore the previous digest state.
+ */
+export async function persistForYouProfile(
+  next: ForYouProfile,
+  previous: ForYouProfile | null,
+  userId: string | null,
+  accountEmail: string,
+  services: ForYouSaveServices,
+): Promise<ForYouSaveOutcome> {
+  if (!userId) return { ok: true, emailConfigured: false, commit: true }
+  const needsSync = shouldSyncDigest(previous, next)
+  let emailConfigured = false
+  if (needsSync) {
+    const digest = await services.syncDigest(userId, accountEmail || next.email, next)
+    if (!digest.ok) return { ok: false, error: digest.error, commit: false }
+    emailConfigured = digest.emailConfigured
+  }
+  const account = await services.saveAccount(next)
+  if (!account.ok) {
+    if (needsSync) {
+      const rollback = previous ?? { ...next, digestOptIn: false }
+      await services.syncDigest(userId, accountEmail || rollback.email, rollback)
+    }
+    return { ok: false, error: account.error, commit: false }
+  }
+  return { ok: true, emailConfigured, commit: true }
+}
+
 export interface RoleOption { value: string; label: string; categories: string[]; keywords: RegExp }
 
 // `categories` are the scraper's category labels; `keywords` catch listings

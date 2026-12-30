@@ -15,13 +15,17 @@ function Privacy() {
                 <li style={{ marginBottom: '8px' }}><strong>Identity Data:</strong> includes your first name, last name, or username.</li>
                 <li style={{ marginBottom: '8px' }}><strong>Contact Data:</strong> includes your email address.</li>
                 <li style={{ marginBottom: '8px' }}><strong>Application Data:</strong> data related to the listings you track, notes you take, and statuses you update within the platform.</li>
+                <li style={{ marginBottom: '8px' }}><strong>For You Data:</strong> the roles, job types, locations, work-authorization choice, and optional profile details you enter for For You, stored in your account metadata. Match-email preferences and your account email are stored in our database only while match emails are enabled. Turning match emails off deletes that email digest profile.
+                </li>
+                <li style={{ marginBottom: '8px' }}><strong>Email Data:</strong> when you unsubscribe, bounce, complain, or interact with an email campaign, our email provider sends event data (address, message ID, event type, and reason) and we keep a suppression entry so we do not email you again. Broadcast event and delivery logs are deleted after 90 days, and opted-out marketing-consent records after 30 days. Suppression entries are kept to honor your opt-out.
+                </li>
                 <li style={{ marginBottom: '8px' }}><strong>Usage Data:</strong> includes pages visited, referring pages, clicks, browser and device information, and approximate location collected through PostHog analytics.</li>
             </ul>
 
             <h2 style={{ marginTop: '30px', fontSize: '1.5rem' }}>3. How we use your personal data</h2>
             <p>We will only use your personal data when the law allows us to. Most commonly, we will use your personal data to provide you with the application tracking service, authenticate your login (including via Google), and sync your data across your devices.</p>
             <p>We use PostHog to understand how visitors find and use SearchTern, measure feature adoption, and improve the product. PostHog may store a cookie or local-storage identifier in your browser and processes usage data on our behalf.</p>
-            <p>If you turn on For You match emails, we send them to your account email address through our email provider. We may also send occasional product updates to registered users. Every email includes an unsubscribe link, and unsubscribing stops those emails.</p>
+            <p>If you turn on For You match emails, we send them to your account email address through our email provider (SMTP/SMTP relay or, for product updates, Brevo). We send occasional product updates only to users who explicitly opt in to marketing email. Every email includes an unsubscribe link. Unsubscribing from a For You match email also suppresses that address from other SearchTern email, and unsubscribing from a product update stops those updates. You can change your For You email setting in the For You panel, and you can contact us to request deletion of your account and stored data.</p>
 
             <h2 style={{ marginTop: '30px', fontSize: '1.5rem' }}>4. Data Security</h2>
             <p>We have put in place appropriate security measures to prevent your personal data from being accidentally lost, used, or accessed in an unauthorized way, altered, or disclosed. Your authentication and tracked jobs are securely stored using industry-standard database providers.</p>

@@ -650,25 +650,8 @@ def _update_database():
         cursor = conn.cursor()
         current_run_time = datetime.now(timezone.utc)
 
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS internships (
-                id SERIAL PRIMARY KEY,
-                company TEXT,
-                role TEXT,
-                location TEXT,
-                date TEXT,
-                link TEXT,
-                type TEXT,
-                season TEXT,
-                ats TEXT,
-                description TEXT,
-                category TEXT,
-                visa_sponsor BOOLEAN DEFAULT FALSE,
-                last_seen_at TIMESTAMPTZ DEFAULT NOW(),
-                CONSTRAINT internships_unique_job UNIQUE (company, role, location, link)
-            )
-        """)
-
+        # The legacy catalog tables are retired by migration 0006. Never
+        # recreate them here; this path fails instead of silently reviving them.
         cursor.execute("ALTER TABLE internships ADD COLUMN IF NOT EXISTS type TEXT")
         cursor.execute("ALTER TABLE internships ADD COLUMN IF NOT EXISTS season TEXT")
         cursor.execute("ALTER TABLE internships ADD COLUMN IF NOT EXISTS ats TEXT")
@@ -705,27 +688,12 @@ def _update_database():
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_internships_location ON internships(location)")
 
         # Health checks need the last successful run, not the last row that
-        # happened to change. Keeping this tiny marker avoids touching every
-        # listing just to prove the scraper is alive.
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS scrape_runs (
-                id BIGSERIAL PRIMARY KEY,
-                ran_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-            )
-        """)
-
+        # happened to change. scrape_runs is retired by migration 0006.
         listing_count = len(in_range)
         del all_jobs, deduped, valid_link, us_jobs
 
         # Ids are SERIAL and never reused, so every delete below kills a public
-        # /jobs/<id> URL forever. Remember what we removed so the API can answer
-        # 410 Gone instead of pretending the id never existed.
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS pruned_job_ids (
-                id BIGINT PRIMARY KEY,
-                pruned_at TIMESTAMPTZ DEFAULT NOW()
-            )
-        """)
+        # /jobs/<id> URL forever. pruned_job_ids is retired by migration 0006.
 
         # Purge existing rows older than the age cap (numeric dates only)
         cursor.execute(

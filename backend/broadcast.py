@@ -46,8 +46,10 @@ import time
 from email.message import EmailMessage
 from email.utils import formatdate, make_msgid, parseaddr
 
+import psycopg2
 import requests
 
+import email_schema
 import read_db
 
 logger = logging.getLogger(__name__)
@@ -72,6 +74,8 @@ BROADCAST_RETRY_MAX = int(os.environ.get("BROADCAST_RETRY_MAX") or "2")
 BROADCAST_RETRY_BACKOFF_SEC = float(os.environ.get("BROADCAST_RETRY_BACKOFF_SEC") or "2")
 SUPABASE_URL = os.environ.get("SUPABASE_URL")
 SUPABASE_SERVICE_ROLE_KEY = os.environ.get("SUPABASE_SERVICE_ROLE_KEY")
+_EVENT_RETENTION = os.environ.get("BROADCAST_RETENTION") or "90 days"
+_CONSENT_RETENTION = os.environ.get("BROADCAST_CONSENT_RETENTION") or "30 days"
 
 
 # ── Unsubscribe tokens ───────────────────────────────────────────────────────
@@ -113,13 +117,23 @@ def unsubscribe_url(email):
 
 
 def verify_webhook_token(token):
-    """Shared secret for the provider webhook URL (?token=...)."""
+    """Constant-time check of a provider webhook secret."""
     if not BROADCAST_WEBHOOK_SECRET or not token:
         return False
     try:
         return hmac.compare_digest(str(token).encode(), BROADCAST_WEBHOOK_SECRET.encode())
     except Exception:
         return False
+
+
+def verify_webhook_request(headers):
+    """Verify webhook credentials from headers only; query secrets are gone."""
+    auth = headers.get("authorization") or headers.get("Authorization") or ""
+    auth = str(auth).strip()
+    token = auth[7:].strip() if auth[:7].lower() == "bearer " else ""
+    if not token:
+        token = headers.get("x-webhook-secret") or headers.get("X-Webhook-Secret") or ""
+    return verify_webhook_token(str(token).strip())
 
 
 # ── Message building ─────────────────────────────────────────────────────────
@@ -393,80 +407,51 @@ def ensure_tables(conn):
 
 
 def _create_tables(conn):
-    with conn.cursor() as cur:
-        cur.execute(
-            """
-            CREATE TABLE IF NOT EXISTS email_suppressions (
-                email TEXT PRIMARY KEY,
-                reason TEXT,
-                created_at TIMESTAMPTZ NOT NULL DEFAULT now()
-            )
-            """
-        )
-        cur.execute(
-            """
-            CREATE TABLE IF NOT EXISTS email_marketing_consents (
-                email TEXT PRIMARY KEY,
-                user_id TEXT,
-                opted_in BOOLEAN NOT NULL DEFAULT false,
-                source TEXT,
-                updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
-            )
-            """
-        )
-        cur.execute(
-            """
-            CREATE TABLE IF NOT EXISTS broadcast_deliveries (
-                campaign TEXT NOT NULL,
-                email TEXT NOT NULL,
-                status TEXT NOT NULL,
-                error TEXT,
-                sent_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-                PRIMARY KEY (campaign, email)
-            )
-            """
-        )
-        # Columns added for provider message ids and webhook delivery events.
-        cur.execute("ALTER TABLE broadcast_deliveries ADD COLUMN IF NOT EXISTS provider TEXT")
-        cur.execute("ALTER TABLE broadcast_deliveries ADD COLUMN IF NOT EXISTS provider_message_id TEXT")
-        cur.execute("ALTER TABLE broadcast_deliveries ADD COLUMN IF NOT EXISTS delivery_status TEXT")
-        cur.execute("ALTER TABLE broadcast_deliveries ADD COLUMN IF NOT EXISTS delivery_detail TEXT")
-        cur.execute(
-            "ALTER TABLE broadcast_deliveries ADD COLUMN IF NOT EXISTS updated_at "
-            "TIMESTAMPTZ NOT NULL DEFAULT now()"
-        )
-        cur.execute(
-            "CREATE INDEX IF NOT EXISTS idx_broadcast_deliveries_message_id "
-            "ON broadcast_deliveries (provider_message_id)"
-        )
-        cur.execute(
-            "CREATE INDEX IF NOT EXISTS idx_broadcast_deliveries_status "
-            "ON broadcast_deliveries (status, sent_at)"
-        )
-        cur.execute(
-            """
-            CREATE TABLE IF NOT EXISTS broadcast_events (
-                provider TEXT NOT NULL,
-                event_key TEXT NOT NULL,
-                event TEXT,
-                email TEXT,
-                message_id TEXT,
-                payload JSONB,
-                received_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-                PRIMARY KEY (provider, event_key)
-            )
-            """
-        )
-        # Supabase exposes public tables through PostgREST; RLS with no
-        # policies keeps email addresses and provider events server-only.
-        for table in (
-            "email_suppressions",
-            "email_marketing_consents",
-            "broadcast_deliveries",
-            "broadcast_events",
-        ):
-            cur.execute(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY")
+    email_schema.ensure_email_tables(conn)
     conn.commit()
+
+
+def cleanup_retention(conn=None):
+    """Prune old provider events, deliveries, and opted-out consents.
+
+    Suppressions are intentionally kept so a bounced/complained/unsubscribed
+    address is never emailed again. Opted-out profiles are deleted immediately;
+    this cleanup handles legacy rows and retained email logs.
+    """
+    own = conn is None
+    if own:
+        conn = read_db.get_conn()
+        ensure_tables(conn)
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "DELETE FROM broadcast_events WHERE received_at < now() - %s::interval",
+                (_EVENT_RETENTION,),
+            )
+            events_deleted = cur.rowcount
+            cur.execute(
+                "DELETE FROM broadcast_deliveries WHERE sent_at < now() - %s::interval",
+                (_EVENT_RETENTION,),
+            )
+            deliveries_deleted = cur.rowcount
+            cur.execute(
+                "DELETE FROM email_marketing_consents "
+                "WHERE opted_in = false AND updated_at < now() - %s::interval",
+                (_CONSENT_RETENTION,),
+            )
+            consents_deleted = cur.rowcount
+        conn.commit()
+        return {
+            "events": events_deleted,
+            "deliveries": deliveries_deleted,
+            "consents": consents_deleted,
+        }
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        if own:
+            conn.close()
 
 
 def can_send(conn, email):
@@ -506,6 +491,12 @@ def record_marketing_consent(email, opted_in, user_id=None, source=None):
                 """,
                 (addr, user_id, bool(opted_in), source),
             )
+            if opted_in:
+                cur.execute(
+                    "DELETE FROM email_suppressions "
+                    "WHERE email = %s AND reason = 'unsubscribe'",
+                    (addr,),
+                )
         conn.commit()
         return True
     finally:
@@ -634,30 +625,44 @@ def process_provider_event(conn, event, provider="brevo"):
                 "ON CONFLICT (email) DO NOTHING",
                 (email, suppress_reason),
             )
-            if suppress_reason == "unsubscribe":
-                cur.execute(
-                    "UPDATE email_marketing_consents SET opted_in = false, updated_at = now() "
-                    "WHERE email = %s",
-                    (email,),
-                )
+            # Every suppressing event (bounce, complaint, blocked, unsubscribe)
+            # clears marketing consent, not only unsubscribe.
+            cur.execute(
+                "UPDATE email_marketing_consents SET opted_in = false, updated_at = now() "
+                "WHERE email = %s",
+                (email,),
+            )
         status = DELIVERY_EVENT_STATUS.get(kind)
         if message_id and status:
-            if status in TERMINAL_DELIVERY_STATUSES:
-                cur.execute(
-                    "UPDATE broadcast_deliveries SET delivery_status = %s, delivery_detail = %s, "
-                    "updated_at = now() WHERE provider_message_id = %s",
-                    (status, reason, message_id),
-                )
-            else:
-                # A late request/deferred/soft_bounce event must not clobber a
-                # terminal bounced/complaint/unsubscribed/blocked status.
-                cur.execute(
-                    "UPDATE broadcast_deliveries SET delivery_status = %s, delivery_detail = %s, "
-                    "updated_at = now() WHERE provider_message_id = %s "
-                    "AND (delivery_status IS NULL OR delivery_status NOT IN "
-                    "('bounced', 'complaint', 'unsubscribed', 'blocked'))",
-                    (status, reason, message_id),
-                )
+            # Match the provider message id, or a pre-send row for the same
+            # provider/address if the webhook beats the send response. Terminal
+            # statuses are never overwritten by later events.
+            cur.execute(
+                """
+                UPDATE broadcast_deliveries
+                SET provider_message_id = COALESCE(provider_message_id, %s),
+                    delivery_status = CASE
+                        WHEN delivery_status IN ('bounced', 'complaint', 'unsubscribed', 'blocked')
+                        THEN delivery_status
+                        ELSE %s
+                    END,
+                    delivery_detail = CASE
+                        WHEN delivery_status IN ('bounced', 'complaint', 'unsubscribed', 'blocked')
+                        THEN delivery_detail
+                        ELSE %s
+                    END,
+                    updated_at = now()
+                WHERE (provider_message_id = %s
+                       OR (provider_message_id IS NULL
+                           AND provider = %s
+                           AND lower(email) = %s
+                           AND status = 'sending'))
+                  AND (delivery_status IS NULL
+                       OR delivery_status NOT IN
+                           ('bounced', 'complaint', 'unsubscribed', 'blocked'))
+                """,
+                (message_id, status, reason, message_id, provider, email),
+            )
     return "processed"
 
 
@@ -797,8 +802,32 @@ def _record_delivery(campaign, email, status, error=None, *, provider=None,
                     provider_message_id = COALESCE(
                         EXCLUDED.provider_message_id, broadcast_deliveries.provider_message_id
                     ),
-                    delivery_status = EXCLUDED.delivery_status,
-                    delivery_detail = EXCLUDED.delivery_detail,
+                    delivery_status = CASE
+                        WHEN broadcast_deliveries.delivery_status IN
+                             ('bounced', 'complaint', 'unsubscribed', 'blocked')
+                        THEN broadcast_deliveries.delivery_status
+                        WHEN EXCLUDED.delivery_status = 'accepted'
+                             AND broadcast_deliveries.delivery_status IS NOT NULL
+                             AND broadcast_deliveries.delivery_status NOT IN ('pending', 'accepted')
+                        THEN broadcast_deliveries.delivery_status
+                        ELSE COALESCE(
+                            EXCLUDED.delivery_status,
+                            broadcast_deliveries.delivery_status
+                        )
+                    END,
+                    delivery_detail = CASE
+                        WHEN broadcast_deliveries.delivery_status IN
+                             ('bounced', 'complaint', 'unsubscribed', 'blocked')
+                        THEN broadcast_deliveries.delivery_detail
+                        WHEN EXCLUDED.delivery_status = 'accepted'
+                             AND broadcast_deliveries.delivery_status IS NOT NULL
+                             AND broadcast_deliveries.delivery_status NOT IN ('pending', 'accepted')
+                        THEN broadcast_deliveries.delivery_detail
+                        ELSE COALESCE(
+                            EXCLUDED.delivery_detail,
+                            broadcast_deliveries.delivery_detail
+                        )
+                    END,
                     updated_at = now()
                 """,
                 (
@@ -815,6 +844,13 @@ def _record_delivery(campaign, email, status, error=None, *, provider=None,
         conn.commit()
     finally:
         conn.close()
+
+
+def _lock_connection():
+    """Dedicated autocommit connection for the broadcast run lock."""
+    conn = psycopg2.connect(read_db.DATABASE_URL, connect_timeout=10)
+    conn.autocommit = True
+    return conn
 
 
 def send_broadcast(campaign, subject, text_tpl, html_tpl, *, apply=False, limit=None,
@@ -835,17 +871,18 @@ def send_broadcast(campaign, subject, text_tpl, html_tpl, *, apply=False, limit=
     if apply and config_problems:
         raise RuntimeError("Broadcast config incomplete: " + "; ".join(config_problems))
 
-    # One apply run at a time, across processes sharing the database.
+    # One apply run at a time, across processes sharing the database. A
+    # dedicated autocommit connection keeps a failed unlock from returning a
+    # pooled session that still holds the advisory lock.
     lock_conn = None
     if apply:
-        lock_conn = read_db.get_conn()
+        lock_conn = _lock_connection()
         try:
             with lock_conn.cursor() as cur:
                 cur.execute("SELECT pg_try_advisory_lock(hashtext('searchtern_broadcast'))")
                 got = cur.fetchone()[0]
             if not got:
                 raise RuntimeError("another broadcast is already running")
-            lock_conn.commit()
         except Exception:
             lock_conn.close()
             raise
@@ -855,6 +892,8 @@ def send_broadcast(campaign, subject, text_tpl, html_tpl, *, apply=False, limit=
         conn = read_db.get_conn()
         try:
             ensure_tables(conn)
+            if apply:
+                cleanup_retention(conn)
             suppressed, delivered, sent_24h, consented = load_delivery_state(conn, campaign)
         finally:
             conn.close()
@@ -902,6 +941,15 @@ def send_broadcast(campaign, subject, text_tpl, html_tpl, *, apply=False, limit=
                 if not allowed_now:
                     summary["skipped_mid_run"] = summary.get("skipped_mid_run", 0) + 1
                     continue
+                # Create the row before the provider call so a webhook that
+                # arrives before the send response can still attach to it.
+                _record_delivery(
+                    campaign,
+                    addr,
+                    "sending",
+                    provider=provider_key,
+                    delivery_status="pending",
+                )
                 if not first and delay > 0:
                     time.sleep(delay)
                 first = False
@@ -967,7 +1015,6 @@ def send_broadcast(campaign, subject, text_tpl, html_tpl, *, apply=False, limit=
             try:
                 with lock_conn.cursor() as cur:
                     cur.execute("SELECT pg_advisory_unlock(hashtext('searchtern_broadcast'))")
-                lock_conn.commit()
             except Exception:
                 pass
             lock_conn.close()

@@ -137,7 +137,7 @@ export default function ForYouDrawer({ opened, onClose, matches, loading }: Prop
     >
       {!actorId ? (
         <div className="fy-none">
-          <p>Create a free account and we'll match listings and new-grad roles to your school, grad date and interests.</p>
+          <p>Create a free account and we'll match listings and new-grad roles to your interests and preferences.</p>
           <Button component={Link} to={`/auth?tab=signup&next=${encodeURIComponent('/jobs?forYou=1')}`} size="xs">Create an account</Button>
         </div>
       ) : !profile ? (

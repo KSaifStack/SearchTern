@@ -5,7 +5,7 @@ import { CheckCircleIcon, WarningCircleIcon } from '@phosphor-icons/react'
 import { useAuth } from './useAuth'
 import {
   clampDailyCount, DAILY_COUNT_MAX, DAILY_COUNT_MIN, EMPTY_PROFILE, JOB_TYPE_OPTIONS, METRO_OPTIONS,
-  ROLE_OPTIONS, WORK_AUTH_OPTIONS,
+  normalizeProfileForSave, onboardingErrors, ROLE_OPTIONS, WORK_AUTH_OPTIONS,
 } from '../utils/forYou'
 import type { ForYouProfile, WorkAuth } from '../utils/forYou'
 import { captureEvent } from '../lib/posthog'
@@ -35,11 +35,7 @@ export default function ForYouOnboarding({ initial, defaultEmail, onClose, onSav
   const set = <K extends keyof ForYouProfile>(key: K, value: ForYouProfile[K]) =>
     setP(prev => ({ ...prev, [key]: value }))
 
-  const errors: string[] = [
-    ...(p.roles.length ? [] : ['roles']),
-    ...(p.jobTypes.length ? [] : ['jobTypes']),
-    ...(p.metros.length || p.remoteOk ? [] : ['metros']),
-  ]
+  const errors = onboardingErrors(p)
   const err = (field: string, msg: string) => (touched && errors.includes(field) ? msg : undefined)
   const digestTo = user?.email || defaultEmail || p.email || 'your account email'
 
@@ -50,13 +46,7 @@ export default function ForYouOnboarding({ initial, defaultEmail, onClose, onSav
       return
     }
     setSaving(true)
-    const res = await onSave({
-      ...p,
-      email: p.email.trim() || defaultEmail,
-      college: p.college.trim(),
-      linkedin: p.linkedin.trim(),
-      completedAt: p.completedAt || new Date().toISOString(),
-    })
+    const res = await onSave(normalizeProfileForSave(p, defaultEmail))
     setSaving(false)
     if (res.ok) {
       captureEvent('foryou_onboarding_completed', { digest_opt_in: p.digestOptIn, email_configured: res.emailConfigured })
@@ -86,7 +76,7 @@ export default function ForYouOnboarding({ initial, defaultEmail, onClose, onSav
       captureEvent('foryou_onboarding_failed', { digest_opt_in: p.digestOptIn })
       notifications.show({
         title: 'Could not save your profile',
-        message: `${res.error} Your matches still show on this device; try again from the For You panel.`,
+        message: `${res.error} Nothing was changed. Check your connection and try again.`,
         color: 'orange',
         icon: <WarningCircleIcon size={18} />,
       })
@@ -163,7 +153,7 @@ export default function ForYouOnboarding({ initial, defaultEmail, onClose, onSav
             checked={p.digestOptIn}
             onChange={e => set('digestOptIn', e.currentTarget.checked)}
             label="Email me my matches every few days"
-            description={`Sent to ${digestTo}. One email every 3 days at most, only when there's a new match. Unsubscribe any time from the email.`}
+            description={`Sent to ${digestTo}. About one email every 3 days, only when there's a new match. Unsubscribe any time from the email.`}
           />
           {p.digestOptIn && (
             <NumberInput

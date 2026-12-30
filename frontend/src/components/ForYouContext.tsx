@@ -3,7 +3,8 @@ import type { ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useAuth } from './useAuth'
 import {
-  accountProfile, claimLocalProfile, loadLocalProfile, localProfileOwner, saveAccountProfile, saveLocalProfile,
+  accountProfile, claimLocalProfile, loadLocalProfile, localProfileOwner, localProfileUsable, persistForYouProfile,
+  saveAccountProfile, saveLocalProfile,
 } from '../utils/forYou'
 import type { ForYouProfile } from '../utils/forYou'
 import { syncDigest } from '../api/forYou'
@@ -22,15 +23,14 @@ export function ForYouProvider({ children }: { children: ReactNode }) {
   // the account (or guest session) that saved it — never the previous user.
   const currentUserId = user?.id ?? null
   const [saved, setSaved] = useState<{ owner: string | null; profile: ForYouProfile } | null>(null)
-  const [local] = useState<ForYouProfile | null>(() => loadLocalProfile())
+  const [local, setLocal] = useState<ForYouProfile | null>(() => loadLocalProfile())
   // Read per render: sign-out/sign-in happens without a reload, so a state
   // snapshot would keep answering for the previous session.
   const localOwner = localProfileOwner()
   // The device copy stands in for a guest (or for the account that wrote it).
-  // It must never be shown to a different account: the profile holds personal
-  // contact details, and matching against someone else's answers is worse than
-  // asking this user to fill the form in.
-  const localUsable = !user || localOwner === null || localOwner === 'guest' || localOwner === user.id
+  // It must never be shown to a different account or to a guest after an
+  // account saved it: the profile holds personal contact details.
+  const localUsable = localProfileUsable(currentUserId, localOwner)
   const savedProfile = saved && saved.owner === currentUserId ? saved.profile : null
   const profile = savedProfile ?? (user ? accountProfile(user) : null) ?? (localUsable ? local : null)
 
@@ -46,13 +46,23 @@ export function ForYouProvider({ children }: { children: ReactNode }) {
   const [open, setOpen] = useState(false)
 
   const saveProfile = useCallback(async (p: ForYouProfile): Promise<{ ok: true; emailConfigured: boolean } | { ok: false; error: string }> => {
-    setSaved({ owner: currentUserId, profile: p })
-    saveLocalProfile(p, user?.id ?? null)
-    if (!user) return { ok: true, emailConfigured: false }
-    const account = await saveAccountProfile(p)
-    if (!account.ok) return account
-    return syncDigest(user.id, user.email ?? p.email, p)
-  }, [user, currentUserId])
+    if (!user) {
+      setSaved({ owner: null, profile: p })
+      saveLocalProfile(p, null)
+      setLocal(p)
+      return { ok: true, emailConfigured: false }
+    }
+    const res = await persistForYouProfile(p, profile, user.id, user.email ?? p.email, {
+      saveAccount: saveAccountProfile,
+      syncDigest: (id, email, next) => syncDigest(id, email, next),
+    })
+    if (!res.ok) return { ok: false, error: res.error }
+    // Backend confirmation succeeded; only now commit the visible/local state.
+    setSaved({ owner: user.id, profile: p })
+    saveLocalProfile(p, user.id)
+    setLocal(p)
+    return { ok: true, emailConfigured: res.emailConfigured }
+  }, [user, profile])
 
   const openOnboarding = useCallback(() => {
     captureEvent('foryou_onboarding_opened', { editing: Boolean(profile) });
