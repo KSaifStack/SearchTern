@@ -191,7 +191,7 @@
 .fy-email-body p { margin: 0 0 10px; }
 .fy-email-brand { display: flex; align-items: center; gap: 6px; font-weight: 800; font-size: 16px; margin-bottom: 10px; }
 .fy-email-brand img { width: 20px; height: 20px; border-radius: 4px; }
-.fy-email-brand span { color: var(--accent-color); }
+.fy-email-brand .fy-email-tail { color: var(--accent-color); }
 .fy-email-job { border: 1px solid var(--border-slate); border-radius: 8px; padding: 12px; margin-bottom: 10px; display: flex; flex-direction: column; gap: 3px; }
 .fy-drawer .fy-tools-row > * { flex: 0 0 auto; }
 .fy-drawer .mantine-Switch-label { white-space: nowrap; }

@@ -1,6 +1,6 @@
 const AUTH_NEXT_KEY = 'searchtern-auth-next'
 const MAX_AGE_MS = 24 * 60 * 60 * 1000
-const DEFAULT_DESTINATION = '/jobs'
+const DEFAULT_DESTINATION = '/'
 
 function safePath(path: string | null): string | null {
   if (!path || !path.startsWith('/') || path.startsWith('//') || path.startsWith('/auth')) return null
@@ -15,7 +15,7 @@ export function rememberAuthDestination(path: string) {
   try {
     localStorage.setItem(AUTH_NEXT_KEY, JSON.stringify({ path, at: Date.now() }))
   } catch {
-    // Storage unavailable: OAuth/email confirmation falls back to /jobs.
+    // Storage unavailable: OAuth/email confirmation falls back to the home page.
   }
 }
 
