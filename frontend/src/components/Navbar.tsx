@@ -19,7 +19,7 @@ function Navbar() {
     const avatarLetter = (displayName?.[0] ?? displayEmail?.[0] ?? '?').toUpperCase()
     const authPath = (tab?: 'signup') => {
         const current = location.pathname === '/' || location.pathname === '/auth'
-            ? '/jobs'
+            ? '/'
             : `${location.pathname}${location.search}`
         const params = new URLSearchParams()
         if (tab) params.set('tab', tab)

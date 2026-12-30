@@ -46,7 +46,7 @@ function Auth() {
         path: '/auth',
     });
 
-    // If already logged in, continue to the page they came from (jobs by default).
+    // If already logged in, continue to the page they came from (home by default).
     React.useEffect(() => {
         if (user) navigate(destination, { replace: true });
     }, [user, navigate, destination]);

@@ -33,7 +33,7 @@
 /* ── Dark theme ─────────────────────────────────────────────────────────── */
 [data-theme="dark"] {
     color-scheme: dark;
-    --accent-color: #6fcf97;
+    --accent-color: #3aa76d;
     --button-color: #3aa76d;
     --button-hover-color: #2d7a4f;
     --font-color: #e8eaed;
@@ -55,8 +55,8 @@
     --border-light: #33373f;
     --border-medium: #3a3f48;
     --border-slate: #2f343b;
-    --primary-green: #3a9e6e;
-    --primary-green-light: rgba(58, 158, 110, 0.18);
+    --primary-green: #3aa76d;
+    --primary-green-light: rgba(58, 167, 109, 0.18);
     --link-visited: #7a9e8e;
     --shadow-light: rgba(0, 0, 0, 0.4);
     --shadow-sm: rgba(0, 0, 0, 0.4);

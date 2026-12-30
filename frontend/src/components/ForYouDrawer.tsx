@@ -47,7 +47,7 @@ function EmailPreview({ matches, count, to }: { matches: Match<FeedJob>[]; count
         <span><b>Subject:</b> {subject}</span>
       </div>
       <div className="fy-email-body">
-        <div className="fy-email-brand"><img src="/favicon.png" alt="" width={20} height={20} /> Search<span>Tern</span></div>
+        <div className="fy-email-brand"><img src="/favicon.png" alt="" width={20} height={20} /> <span className="fy-email-wordmark">Search<span className="fy-email-tail">Tern</span></span></div>
         <p>{picked.length === 1 ? "Here's the match we found for you this week:" : `Here are your top ${picked.length} matches from the last few days:`}</p>
         {picked.map(({ job, reasons }) => (
           <div className="fy-email-job" key={`${job.id}-${job.link}`}>

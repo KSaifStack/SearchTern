@@ -363,7 +363,7 @@ function Resume({ onCountChange }: { onCountChange?: (count: number) => void }) 
                 <section className="feature settings-section resume-viewer">
                     <div className="settings-section-header">
                         <h3 className="settings-section-title">{current || 'Preview'}</h3>
-                        {previewUrl && (
+                        {previewUrl && activeResume && !isPdf(current) && (
                             <button className="settings-btn settings-btn-ghost resume-open-btn" onClick={() => window.open(previewUrl, "_blank")} title="Open in a new tab">
                                 <ArrowSquareOut size={14} weight="bold" />
                                 Open

@@ -13,14 +13,14 @@ const mantineTheme = {
       '#87c49b',
       '#62b37d',
       '#49a667',
-      '#379e59',
+      '#3aa76d',
       '#2d7a4f',
       '#227b40',
       '#166a34',
     ] as const
   },
   primaryColor: 'brand' as const,
-  primaryShade: 7 as const
+  primaryShade: 6 as const
 }
 
 export function Root() {
