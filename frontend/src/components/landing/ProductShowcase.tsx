@@ -116,9 +116,12 @@ function Panel({
 const RING_COLORS: Record<JobStatus, string> = {
   Saved: "#868e96",
   Applied: "#228be6",
+  OA: "#06b6d4",
   Interview: "#fab005",
   Offer: "#40c057",
   Rejected: "#fa5252",
+  Ghosted: "#64748b",
+  Withdrawn: "#a855f7",
 };
 
 function HomePanel({ active, listingCount }: { active: boolean; listingCount: number | null }) {

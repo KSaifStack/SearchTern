@@ -82,9 +82,20 @@ class AgentProposeTests(unittest.TestCase):
     def test_status_outside_the_tracker_columns_is_rejected(self):
         response = self.post({
             "tool": "update_status",
-            "payload": {"company": "Acme", "role": "SWE Intern", "status": "Ghosted"},
+            "payload": {"company": "Acme", "role": "SWE Intern", "status": "Hired"},
         })
         self.assertEqual(response.status_code, 400)
+
+    def test_expanded_tracker_statuses_are_accepted(self):
+        for status in ("OA", "Ghosted", "Withdrawn"):
+            with patch.object(read_db, "evaluate_agent_proposal", return_value=("ask", None)), patch.object(
+                read_db, "create_agent_proposal", return_value=42
+            ):
+                response = self.post({
+                    "tool": "update_status",
+                    "payload": {"company": "Acme", "role": "SWE Intern", "status": status},
+                })
+            self.assertEqual(response.status_code, 200, status)
 
     def test_disabled_agent_is_rejected(self):
         with patch.object(read_db, "get_agent_settings", return_value={"enabled": False}):

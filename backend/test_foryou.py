@@ -85,9 +85,8 @@ SMTP_ENV = {
 
 
 class CadenceTests(unittest.TestCase):
-    def test_interval_is_just_under_72_hours_for_a_daily_cron(self):
-        # 68h avoids a 4-day gap when the daily 14:20 UTC run lands minutes early.
-        self.assertEqual(foryou._RESEND_AFTER, "68 hours")
+    def test_interval_is_weekly_for_now(self):
+        self.assertEqual(foryou._RESEND_AFTER, "7 days")
 
     def test_due_query_uses_the_interval(self):
         self.assertIn("last_sent_at < now() - %s::interval", foryou._DUE_SQL)
@@ -115,8 +114,9 @@ class CadenceTests(unittest.TestCase):
         self.assertNotIn("daily", subject.lower())
         self.assertNotIn("daily", text.lower())
         self.assertNotIn("every day", body.lower())
-        self.assertIn("Every 3 days", body)
-        self.assertIn("3-day", body)
+        self.assertIn("Weekly", body)
+        self.assertIn("weekly", text.lower())
+        self.assertNotIn("Every 3 days", body)
 
     def test_email_uses_the_brand_logo(self):
         _, _, body, _ = foryou.render_email(
@@ -141,7 +141,8 @@ class EmailLayoutTests(unittest.TestCase):
             (self.jobs()[2], ["AI / Machine Learning", "Summer internship"]),
         ]
         prefs = foryou.sanitize_prefs({"roles": ["ai", "swe"], "jobTypes": ["summer", "newgrad"]})
-        subject, text, body, _ = foryou.render_email(matches, "token", "3days", prefs=prefs, total_matches=746)
+        self.assertEqual(prefs["cadence"], "weekly")
+        subject, text, body, _ = foryou.render_email(matches, "token", "weekly", prefs=prefs, total_matches=746)
         self.assertEqual(subject, "AI Research Scientist – New Grad at Nvidia + 2 more")
         self.assertIn("3 new job matches for you. 2 were posted today.", body)
         self.assertIn("New today · New grad 2027 · AI / ML", body)
@@ -151,10 +152,10 @@ class EmailLayoutTests(unittest.TestCase):
         self.assertNotIn("746", body)
         self.assertIn("You're receiving this because you enabled For You job-match emails.", body)
         self.assertIn("Edit preferences", body)
-        self.assertIn("Every 3 days", body)
         self.assertIn("Weekly", body)
-        self.assertIn('font-weight:600;">Every 3 days</span>', body)
-        self.assertIn("Every 3 days (current) · Weekly", text)
+        self.assertIn('font-weight:600;">Weekly</span>', body)
+        self.assertNotIn("Every 3 days", body)
+        self.assertIn("weekly", body)
         self.assertIn("Unsubscribe", body)
         self.assertIn("searchtern.net</a>", body)
         self.assertIn("#FAFAF8", body)
@@ -164,7 +165,7 @@ class EmailLayoutTests(unittest.TestCase):
 
         _, weekly_text, weekly_body, _ = foryou.render_email(matches, "token", "weekly", prefs=prefs)
         self.assertIn('font-weight:600;">Weekly</span>', weekly_body)
-        self.assertIn("Every 3 days · Weekly (current)", weekly_text)
+        self.assertIn("Weekly", weekly_text)
         self.assertIn("· weekly", weekly_body)
 
     def test_normalizes_company_casing_locations_and_req_prefixes(self):

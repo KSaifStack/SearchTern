@@ -60,7 +60,7 @@ export default function ForYouOnboarding({ initial, defaultEmail, onClose, onSav
       } else if (res.emailConfigured) {
         notifications.show({
           title: 'Your For You feed is ready',
-          message: `We'll email your top ${p.dailyCount} match${p.dailyCount === 1 ? '' : 'es'} ${p.digestCadence === 'weekly' ? 'once a week' : 'about every 3 days'}.`,
+          message: `We'll email your top ${p.dailyCount} match${p.dailyCount === 1 ? '' : 'es'} once a week.`,
           color: 'teal',
           icon: <CheckCircleIcon size={18} weight="fill" />,
         })
@@ -152,8 +152,8 @@ export default function ForYouOnboarding({ initial, defaultEmail, onClose, onSav
             size="md"
             checked={p.digestOptIn}
             onChange={e => set('digestOptIn', e.currentTarget.checked)}
-            label="Email me my matches every few days"
-            description={`Sent to ${digestTo}. ${p.digestCadence === 'weekly' ? 'One email a week' : 'About one email every 3 days'}, only when there's a new match. Unsubscribe any time from the email.`}
+            label="Email me my matches once a week"
+            description={`Sent to ${digestTo}. One email a week, only when there's a new match. Unsubscribe any time from the email.`}
           />
           {p.digestOptIn && (
             <NumberInput

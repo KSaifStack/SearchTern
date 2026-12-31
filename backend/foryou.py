@@ -42,11 +42,9 @@ REPLY_TO = os.environ.get("DIGEST_REPLY_TO") or "support@searchtern.net"
 SITE_URL = (os.environ.get("PUBLIC_SITE_URL") or "https://searchtern.net").rstrip("/")
 API_URL = (os.environ.get("PUBLIC_API_URL") or "https://api.searchtern.net").rstrip("/")
 
-# A user is due again once this long has passed. Three days, not one: a daily
-# send rarely had more than one or two unsent matches in it. 68 hours (not 72)
-# keeps the scheduled run from skipping a day when the last send landed a few
-# minutes earlier, which turned a 3-day cadence into a 4-day one.
-_RESEND_AFTER = os.environ.get("DIGEST_INTERVAL") or "68 hours"
+# A user is due again once this long has passed. Weekly for now: one email
+# every 7 days. DIGEST_INTERVAL can still override it.
+_RESEND_AFTER = os.environ.get("DIGEST_INTERVAL") or "7 days"
 
 # Safety rails for a signup spike. A run checks at most _MAX_PER_RUN users,
 # sends at most one email every 1/_RATE_PER_SEC seconds, stops after
@@ -200,7 +198,8 @@ def sanitize_prefs(raw):
         "remoteOk": raw.get("remoteOk") is not False,
         "workAuth": auth if auth in WORK_AUTH else "",
         "dailyCount": max(DAILY_MIN, min(daily, DAILY_MAX)),
-        "cadence": raw.get("cadence") if raw.get("cadence") in ("3days", "weekly") else "3days",
+        # Weekly only for now; keep the key so stored prefs stay compatible.
+        "cadence": "weekly",
     }
 
 
@@ -815,7 +814,7 @@ def _is_new_today(job):
     return _days(job) <= 0
 
 
-def _intro_line(matches, cadence="3days"):
+def _intro_line(matches, cadence="weekly"):
     """Personalized 1-line headline naming match count and how many were posted today."""
     del cadence
     count = len(matches)
@@ -888,7 +887,7 @@ def _date_label():
     return f"{now.strftime('%b')} {now.day}"
 
 
-def render_email(matches, unsubscribe_token, cadence="3days", prefs=None, total_matches=None):
+def render_email(matches, unsubscribe_token, cadence="weekly", prefs=None, total_matches=None):
     """Minimal editorial digest: 540px warm off-white, green borders, Lexend, hairline rows."""
     del prefs, total_matches  # intentionally unused: never leak giant unfiltered counts
     e = html.escape
@@ -906,19 +905,9 @@ def render_email(matches, unsubscribe_token, cadence="3days", prefs=None, total_
     else:
         subject = f"{lead_role} at {lead_company} + {count - 1} more"
     intro = _intro_line(matches, cadence)
-    is_weekly = cadence == "weekly"
-    header_meta = f"{_date_label()} · {'weekly' if is_weekly else '3-day'}"
-    every_3_html = (
-        f'<a class="st-link" href="{e(prefs_url)}" style="color:#6B7280;text-decoration:underline;">Every 3 days</a>'
-        if is_weekly
-        else '<span class="st-title" style="color:#111827;font-weight:600;">Every 3 days</span>'
-    )
-    weekly_html = (
-        '<span class="st-title" style="color:#111827;font-weight:600;">Weekly</span>'
-        if is_weekly
-        else f'<a class="st-link" href="{e(prefs_url)}" style="color:#6B7280;text-decoration:underline;">Weekly</a>'
-    )
-    freq_text = "Every 3 days · Weekly (current)" if is_weekly else "Every 3 days (current) · Weekly"
+    header_meta = f"{_date_label()} · weekly"
+    freq_html = '<span class="st-title" style="color:#111827;font-weight:600;">Weekly</span>'
+    freq_text = "Weekly"
     preheader = intro
     cta_text = "Explore all your matches"
     text_parts = [intro, ""]
@@ -1057,8 +1046,7 @@ def render_email(matches, unsubscribe_token, cadence="3days", prefs=None, total_
                     <p class="st-muted" style="margin:0 0 6px 0;font-family:{font};font-size:12px;line-height:1.5;color:#6B7280;">You're receiving this because you enabled For You job-match emails.</p>
                     <p class="st-muted" style="margin:0 0 6px 0;font-family:{font};font-size:12px;line-height:1.5;color:#6B7280;">
                       <a class="st-link" href="{e(prefs_url)}" style="color:#6B7280;text-decoration:underline;">Edit preferences</a> &middot;
-                      {every_3_html} &middot;
-                      {weekly_html} &middot;
+                      {freq_html} &middot;
                       <a class="st-link" href="{e(unsub_url)}" style="color:#6B7280;text-decoration:underline;">Unsubscribe</a>
                     </p>
                     <p class="st-domain" style="margin:0;font-family:{font};font-size:12px;line-height:1.5;color:#9CA3AF;">
@@ -1149,11 +1137,8 @@ _DUE_SQL = """
     SELECT p.user_id, p.email, p.prefs, p.unsubscribe_token, p.last_sent_at
     FROM foryou_profiles p
     WHERE p.opt_in
-      AND (p.last_sent_at IS NULL OR (
-          p.last_sent_at < now() - %s::interval
-          AND (COALESCE(p.prefs->>'cadence', '3days') <> 'weekly'
-               OR p.last_sent_at < now() - interval '7 days')
-      ))
+      AND (p.last_sent_at IS NULL OR
+          p.last_sent_at < now() - %s::interval)
       AND NOT EXISTS (
           SELECT 1 FROM email_suppressions s
           WHERE s.email = lower(p.email)
@@ -1329,7 +1314,7 @@ def _deliver_one(row, jobs):
                 *render_email(
                     matches,
                     row["unsubscribe_token"],
-                    prefs.get("cadence", "3days"),
+                    "weekly",
                     prefs=prefs,
                     total_matches=total_matches,
                 ),
@@ -1385,7 +1370,8 @@ class _CatalogCandidates:
 def send_daily_digests(only_user_id=None):
     """Email every due, opted-in user their top unsent matches.
 
-    Each user is due once 68 hours have passed since their last successful send.
+    Each user is due once the weekly interval (7 days) has passed since their
+    last successful send.
     Pass only_user_id to check just one user (e.g. right after they opt in).
 
     A run is bounded: at most _MAX_PER_RUN users checked, one email per

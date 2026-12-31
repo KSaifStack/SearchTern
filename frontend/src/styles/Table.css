@@ -82,7 +82,14 @@
 .mantine-Pagination-control[data-active] {
   background-color: var(--primary-green);
   border-color: var(--primary-green);
-  color: var(--white);
+  color: #fff;
+}
+
+.mantine-Pagination-control:not([data-active]):hover {
+  background: var(--hover-bg);
+  color: var(--text-dark);
+  box-shadow: none;
+  transform: none;
 }
 
 .mantine-Menu-item:hover {
@@ -103,7 +110,7 @@
   width: 100% !important;
   padding: 8px 12px;
   border-radius: 4px;
-  border: 1px solid var(--border-color);
+  border: 1px solid var(--border-light);
   background-color: var(--white);
   color: var(--text-dark);
   font-size: 13px;
@@ -118,7 +125,7 @@
 .btn-clear {
   width: 100% !important;
   padding: 10px 16px;
-  background-color: var(--gray-color);
+  background-color: var(--badge-bg);
   color: var(--text-dark);
   border: none;
   border-radius: 4px;
@@ -129,8 +136,10 @@
 }
 
 .btn-clear:hover {
-  background-color: var(--gray-color-light);
+  background-color: var(--hover-bg);
   color: var(--text-dark);
+  box-shadow: none;
+  transform: none;
 }
 
 @media (max-width: 768px) {
@@ -170,7 +179,10 @@
 }
 
 .sort_btn:hover {
-  color: var(--white);
+  background: var(--button-hover-color);
+  color: #fff;
+  box-shadow: none;
+  transform: none;
 }
 
 .filter-option-list {
@@ -286,7 +298,10 @@
 }
 
 .health_btn:hover {
-  color: var(--white);
+  background: var(--button-hover-color);
+  color: #fff;
+  box-shadow: none;
+  transform: none;
 }
 
 /* Status popover. Source names carry long unbreakable tokens

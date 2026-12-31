@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import React, { useMemo, useRef, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
 import { RingProgress, Text, Divider } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
 import {
@@ -13,7 +13,7 @@ import {
 } from '@dnd-kit/core';
 import type { DragStartEvent, DragEndEvent } from '@dnd-kit/core';
 import { sortableKeyboardCoordinates } from '@dnd-kit/sortable';
-import { Robot, UserPlus } from '@phosphor-icons/react';
+import { ChartBar, ListBullets, Robot, Table, UserPlus } from '@phosphor-icons/react';
 import { useTracker } from '../components/useTracker';
 import type { JobStatus, TrackedJob } from '../components/TrackerContext';
 import { useAuth } from '../components/useAuth';
@@ -22,10 +22,25 @@ import { useTheme } from '../components/useTheme';
 import { captureEvent } from '../lib/posthog';
 import { AgentPanel } from '../components/AgentPanel';
 import { fetchAgentSettings, fetchPendingAgentProposals } from '../api/agent';
-import { Column, JobCard } from '../components/JobCard';
+import { Column } from '../components/JobCard';
+import type { JobCardActions } from '../components/JobCard';
 import { JobModal } from '../components/JobModal';
-import { STATUSES } from '../utils/jobStatus';
+import TrackerListView from '../components/TrackerListView';
+import TrackerFunnel from '../components/TrackerFunnel';
+import { ACTIVE_STATUSES, CLOSED_STATUSES, STATUSES, STATUS_COLORS, STATUS_LABELS, normalizeStatus, statusLabel } from '../utils/jobStatus';
+import { decodeFunnelShare, computeFunnel } from '../utils/tracker';
+import { exportJobsCsv, parseTrackerCsv } from '../utils/trackerCsv';
+import { makeJobFingerprint } from '../utils/jobFingerprint';
 import "../styles/Tracker.css";
+
+type ViewMode = 'board' | 'list' | 'chart';
+
+function initialView(): ViewMode {
+    const params = new URLSearchParams(window.location.search);
+    const view = params.get('view');
+    if (view === 'list' || view === 'chart' || view === 'board') return view;
+    return window.matchMedia('(max-width: 640px)').matches ? 'list' : 'board';
+}
 
 function Tracker() {
     const { user, loading: authLoading } = useAuth();
@@ -37,8 +52,12 @@ function Tracker() {
     const actorUser = user ?? (import.meta.env.DEV ? { id: "local" } : null);
     const { trackedJobs, updateJobStatus, addJob, editJob, removeJob } = useTracker();
     const { profile: forYouProfile, openOnboarding } = useForYou();
+    const [searchParams, setSearchParams] = useSearchParams();
+    const [viewMode, setViewMode] = useState<ViewMode>(initialView);
+    const fileInputRef = useRef<HTMLInputElement | null>(null);
     const [activeId, setActiveId] = React.useState<string | null>(null);
     const [activeColumn, setActiveColumn] = useState<JobStatus>('Saved');
+    const [showClosed, setShowClosed] = useState(false);
     const [showAgentTab, setShowAgentTab] = useState(false);
     const [agentTabOpen, setAgentTabOpen] = useState(false);
     const [pendingCount, setPendingCount] = useState(0);
@@ -46,14 +65,34 @@ function Tracker() {
     // immediately, and a dev guest always sees it.
     const agentTabVisible = Boolean(actorUser) && (import.meta.env.DEV && !user ? true : showAgentTab);
     const pendingBadge = actorUser ? pendingCount : 0;
-    const [columnSearch, setColumnSearch] = useState<Record<JobStatus, string>>({
-        Saved: '', Applied: '', Interview: '', Offer: '', Rejected: ''
-    });
+    const [columnSearch, setColumnSearch] = useState<Record<JobStatus, string>>(() =>
+        Object.fromEntries(STATUSES.map(status => [status, ''])) as Record<JobStatus, string>
+    );
 
     // Modal State
     const [modalOpen, setModalOpen] = useState(false);
     const [editingJob, setEditingJob] = useState<TrackedJob | null>(null);
     const [initialStatus, setInitialStatus] = useState<JobStatus>('Saved');
+
+    const sharedSummary = useMemo(() => {
+        const raw = searchParams.get('funnel');
+        return raw ? decodeFunnelShare(raw) : null;
+    }, [searchParams]);
+
+    const changeView = (mode: ViewMode) => {
+        setViewMode(mode);
+        const next = new URLSearchParams(searchParams);
+        next.set('view', mode);
+        if (mode !== 'chart') next.delete('funnel');
+        setSearchParams(next, { replace: true });
+    };
+
+    const clearSharedSummary = () => {
+        const next = new URLSearchParams(searchParams);
+        next.set('view', 'chart');
+        next.delete('funnel');
+        setSearchParams(next, { replace: true });
+    };
 
     const openModal = (jobOrStatus?: TrackedJob | JobStatus) => {
         if (jobOrStatus && typeof jobOrStatus === 'object') {
@@ -74,7 +113,13 @@ function Tracker() {
                 company: jobData.company || '',
                 role: jobData.role || '',
                 location: jobData.location || '',
-                dateApplied: jobData.dateApplied || '',
+                dateApplied: jobData.dateApplied || undefined,
+                nextStep: jobData.nextStep,
+                nextStepDate: jobData.nextStepDate,
+                priority: jobData.priority,
+                resumeVersion: jobData.resumeVersion,
+                compensation: jobData.compensation,
+                contact: jobData.contact,
                 notes: jobData.notes || '',
                 link: jobData.link || ''
             }, jobData.status);
@@ -87,24 +132,32 @@ function Tracker() {
         setModalOpen(false);
     };
 
+    const cardActions: JobCardActions = {
+        onQuickStatus: (job, status) => updateJobStatus(job.id, status),
+        onArchive: job => editJob(job.id, { archived: true }),
+        onRestore: job => editJob(job.id, { archived: false }),
+    };
+
     const columnCounts = useMemo(() => {
-        const counts: Record<JobStatus, number> = { Saved: 0, Applied: 0, Interview: 0, Offer: 0, Rejected: 0 };
-        trackedJobs.forEach(job => counts[job.status]++);
+        const counts = Object.fromEntries(STATUSES.map(status => [status, 0])) as Record<JobStatus, number>;
+        trackedJobs.filter(job => !job.archived).forEach(job => { counts[job.status] += 1; });
         return counts;
     }, [trackedJobs]);
 
     const columns = useMemo(() => {
-        const cols: Record<JobStatus, TrackedJob[]> = {
-            Saved: [], Applied: [], Interview: [], Offer: [], Rejected: []
-        };
+        const cols = STATUSES.reduce((acc, status) => {
+            acc[status] = [];
+            return acc;
+        }, {} as Record<JobStatus, TrackedJob[]>);
         trackedJobs.forEach(job => {
-            const q = columnSearch[job.status].toLowerCase()
+            if (job.archived) return;
+            const q = columnSearch[job.status].toLowerCase();
             if (!q ||
                 job.company.toLowerCase().includes(q) ||
                 job.role.toLowerCase().includes(q) ||
                 job.location.toLowerCase().includes(q)
             ) {
-                cols[job.status].push(job)
+                cols[job.status].push(job);
             }
         });
         return cols;
@@ -193,52 +246,31 @@ function Tracker() {
 
     const activeJob = useMemo(() => trackedJobs.find(j => j.id === activeId), [activeId, trackedJobs]);
 
-    // Statistics
-    const totalTracked = trackedJobs.length;
-    const totalApplied = trackedJobs.filter(j => j.status !== 'Saved').length;
-    const offers = trackedJobs.filter(j => j.status === 'Offer').length;
-    const responses = trackedJobs.filter(j => ['Interview', 'Offer', 'Rejected'].includes(j.status)).length;
-    const responseRate = totalApplied > 0 ? Math.round((responses / totalApplied) * 100) : 0;
+    const visibleJobs = useMemo(() => trackedJobs.filter(job => !job.archived), [trackedJobs]);
+    // Statistics — share computeFunnel so top summary and Chart view always agree.
+    const funnelSummary = useMemo(() => computeFunnel(visibleJobs), [visibleJobs]);
+    const totalTracked = visibleJobs.length;
+    const totalApplied = funnelSummary.applied;
+    const offers = funnelSummary.offer;
+    const responseRate = funnelSummary.responseRate;
 
-    const stats = {
-        saved: trackedJobs.filter(j => j.status === 'Saved').length,
-        applied: trackedJobs.filter(j => j.status === 'Applied').length,
-        interview: trackedJobs.filter(j => j.status === 'Interview').length,
-        offer: trackedJobs.filter(j => j.status === 'Offer').length,
-        rejected: trackedJobs.filter(j => j.status === 'Rejected').length,
-    };
+    const stats = Object.fromEntries(STATUSES.map(status => [status, 0])) as Record<JobStatus, number>;
+    visibleJobs.forEach(job => { stats[job.status] += 1; });
 
-    const ringData = totalTracked > 0 ? [
-        { value: (stats.saved / totalTracked) * 100, color: 'gray', tooltip: `Saved: ${stats.saved}` },
-        { value: (stats.applied / totalTracked) * 100, color: 'blue', tooltip: `Applied: ${stats.applied}` },
-        { value: (stats.interview / totalTracked) * 100, color: 'yellow', tooltip: `Interview: ${stats.interview}` },
-        { value: (stats.offer / totalTracked) * 100, color: 'green', tooltip: `Offer: ${stats.offer}` },
-        { value: (stats.rejected / totalTracked) * 100, color: 'red', tooltip: `Rejected: ${stats.rejected}` },
-    ].filter(segment => segment.value > 0) : [{ value: 100, color: '#f1f3f5', tooltip: 'No data yet' }];
+    const ringData = totalTracked > 0 ? STATUSES
+        .map(status => ({
+            value: totalTracked > 0 ? (stats[status] / totalTracked) * 100 : 0,
+            color: STATUS_COLORS[status],
+            tooltip: `${STATUS_LABELS[status]}: ${stats[status]}`,
+        }))
+        .filter(segment => segment.value > 0) : [{ value: 100, color: '#f1f3f5', tooltip: 'No data yet' }];
 
     const exportToCSV = () => {
         if (!trackedJobs || trackedJobs.length === 0) {
             return;
         }
         captureEvent('tracker_csv_exported', { job_count: trackedJobs.length });
-
-        const headers = ["Company", "Role", "Location", "Status", "Date Added", "Date Applied", "Link", "Notes"];
-        const rows = trackedJobs.map(job => [
-            `"${(job.company || '').replace(/"/g, '""')}"`,
-            `"${(job.role || '').replace(/"/g, '""')}"`,
-            `"${(job.location || '').replace(/"/g, '""')}"`,
-            `"${job.status || ''}"`,
-            `"${job.dateAdded ? new Date(job.dateAdded).toLocaleDateString('en-CA') : ''}"`,
-            `"${job.dateApplied ? new Date(job.dateApplied).toLocaleDateString('en-CA') : ''}"`,
-            `"${(job.link || '').replace(/"/g, '""')}"`,
-            `"${(job.notes || '').replace(/"/g, '""')}"`
-        ]);
-
-        const csvContent = "\uFEFF" + [
-            headers.join(","),
-            ...rows.map(row => row.join(","))
-        ].join("\n");
-
+        const csvContent = exportJobsCsv(trackedJobs);
         const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
         const url = URL.createObjectURL(blob);
         const link = document.createElement("a");
@@ -247,58 +279,84 @@ function Tracker() {
         document.body.appendChild(link);
         link.click();
         document.body.removeChild(link);
+        URL.revokeObjectURL(url);
     };
+
+    const importFromCSV = async (event: React.ChangeEvent<HTMLInputElement>) => {
+        const file = event.target.files?.[0];
+        event.target.value = '';
+        if (!file) return;
+        try {
+            const text = await file.text();
+            const parsed = parseTrackerCsv(text);
+            if (parsed.error) {
+                notifications.show({ title: 'Import failed', message: parsed.error, color: 'red' });
+                return;
+            }
+            let imported = 0;
+            let duplicates = 0;
+            const existingIds = new Set(trackedJobs.map(job => job.id));
+            for (const row of parsed.jobs) {
+                const fingerprint = makeJobFingerprint(row.company, row.role, row.location);
+                if (existingIds.has(fingerprint)) {
+                    duplicates += 1;
+                    continue;
+                }
+                existingIds.add(fingerprint);
+                const { status, ...rest } = row;
+                addJob(rest, normalizeStatus(status));
+                imported += 1;
+            }
+            captureEvent('tracker_csv_imported', { imported, skipped: parsed.skipped, duplicates });
+            notifications.show({
+                title: 'CSV import complete',
+                message: `Imported ${imported} application${imported === 1 ? '' : 's'}${parsed.skipped ? `, skipped ${parsed.skipped} incomplete row${parsed.skipped === 1 ? '' : 's'}` : ''}${duplicates ? `, ${duplicates} duplicate${duplicates === 1 ? '' : 's'}` : ''}.`,
+                color: 'teal',
+            });
+        } catch {
+            notifications.show({ title: 'Import failed', message: 'Could not read that CSV file.', color: 'red' });
+        }
+    };
+
+    const boardStatuses = showClosed ? STATUSES : ACTIVE_STATUSES;
+    const currentColumn = boardStatuses.includes(activeColumn) ? activeColumn : boardStatuses[0];
+    const archivedCount = trackedJobs.filter(job => job.archived).length;
+    const closedCount = trackedJobs.filter(job => !job.archived && CLOSED_STATUSES.includes(job.status)).length;
 
     return (
         <div
             className={agentTabOpen ? 'tracker-hub-open' : undefined}
             style={{ width: '100%', maxWidth: '1580px', margin: '0 auto', transition: 'padding-right 0.3s ease-in-out' }}
         >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px', marginTop: '10px' }}>
+            <div className="tracker-topbar">
                 <Text size="xl" fw={800} c="var(--text-dark)" style={{ fontSize: '1.75rem' }}>Application Tracker</Text>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                <div className="tracker-topbar-actions">
                     {agentTabVisible && (
                         <button
                             onClick={() => setAgentTabOpen(o => !o)}
-                            style={{
-                                padding: '10px 18px',
-                                fontWeight: 600,
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: '8px',
-                                backgroundColor: agentTabOpen ? 'var(--accent)' : 'transparent',
-                                color: agentTabOpen ? '#fff' : 'var(--text-dark)',
-                                border: agentTabOpen ? '1px solid var(--accent)' : '1px solid var(--border)',
-                            }}
+                            className={`tracker-agent-btn${agentTabOpen ? ' active' : ''}`}
                         >
                             <Robot size={18} weight={agentTabOpen ? 'fill' : 'bold'} />
                             Agent hub
                             {pendingBadge > 0 && (
-                                <span
-                                    style={{
-                                        marginLeft: '2px',
-                                        minWidth: '20px',
-                                        height: '20px',
-                                        padding: '0 6px',
-                                        borderRadius: '999px',
-                                        backgroundColor: '#fa5252',
-                                        color: '#fff',
-                                        fontSize: '12px',
-                                        fontWeight: 800,
-                                        display: 'inline-flex',
-                                        alignItems: 'center',
-                                        justifyContent: 'center',
-                                        lineHeight: 1,
-                                        boxShadow: '0 0 0 3px rgba(250, 82, 82, 0.22)',
-                                    }}
-                                    title={`${pendingBadge} action${pendingBadge > 1 ? "s" : ""} awaiting your approval`}
-                                >
+                                <span className="tracker-agent-badge" title={`${pendingBadge} action${pendingBadge > 1 ? "s" : ""} awaiting your approval`}>
                                     {pendingBadge}
                                 </span>
                             )}
                         </button>
                     )}
-                    <button onClick={() => openModal()} style={{ padding: '10px 24px', fontWeight: 600 }}>+ Add Application</button>
+                    <input
+                        ref={fileInputRef}
+                        type="file"
+                        accept=".csv,text/csv"
+                        onChange={(e) => void importFromCSV(e)}
+                        style={{ display: 'none' }}
+                        aria-label="Import applications CSV"
+                    />
+                    <button type="button" className="tracker-btn-secondary" onClick={() => fileInputRef.current?.click()}>
+                        Import CSV
+                    </button>
+                    <button type="button" className="tracker-btn-primary" onClick={() => openModal()}>+ Add Application</button>
                 </div>
             </div>
 
@@ -330,8 +388,8 @@ function Tracker() {
                                     type="button"
                                     className="tracker-cta-secondary"
                                     onClick={() => {
-                                        captureEvent('empty_tracker_cta_clicked', { cta: 'setup_foryou' })
-                                        openOnboarding()
+                                        captureEvent('empty_tracker_cta_clicked', { cta: 'setup_foryou' });
+                                        openOnboarding();
                                     }}
                                 >
                                     Set up For You
@@ -350,8 +408,8 @@ function Tracker() {
                 </section>
             )}
 
-            <section className="feature tracker-stats" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '20px 40px', margin: '0 0 20px 0', boxSizing: 'border-box' }}>
-                <div className="tracker-stats-numbers" style={{ display: 'flex', flexGrow: 1, justifyContent: 'space-around', paddingRight: '40px' }}>
+            <section className="feature tracker-stats">
+                <div className="tracker-stats-numbers">
                     <div style={{ textAlign: 'center' }}>
                         <Text c="dimmed" size="xs" fw={700}>Applied</Text>
                         <Text fw={700} size="xl">{totalApplied}</Text>
@@ -366,13 +424,17 @@ function Tracker() {
                     </div>
                     <div style={{ textAlign: 'center' }}>
                         <Text c="dimmed" size="xs" fw={700}>Rejected</Text>
-                        <Text fw={700} size="xl" c="red">{stats.rejected}</Text>
+                        <Text fw={700} size="xl" c="red">{stats.Rejected}</Text>
+                    </div>
+                    <div style={{ textAlign: 'center' }}>
+                        <Text c="dimmed" size="xs" fw={700}>Ghosted</Text>
+                        <Text fw={700} size="xl">{stats.Ghosted}</Text>
                     </div>
                 </div>
 
                 <Divider orientation="vertical" className="tracker-divider" />
 
-                <div className="tracker-ring" style={{ paddingLeft: '40px', display: 'flex', alignItems: 'center', gap: '20px' }}>
+                <div className="tracker-ring">
                     <RingProgress
                         size={120}
                         thickness={12}
@@ -389,7 +451,7 @@ function Tracker() {
                     <div style={{ textAlign: 'left', display: 'flex', flexDirection: 'column', gap: '4px' }}>
                         {ringData.filter(d => d.tooltip !== 'No data yet').map((item, idx) => (
                             <div key={idx} style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                <div style={{ width: '8px', height: '8px', borderRadius: '50%', backgroundColor: item.color === 'gray' ? '#868e96' : item.color === 'blue' ? '#228be6' : item.color === 'yellow' ? '#fab005' : item.color === 'green' ? '#40c057' : '#fa5252' }} />
+                                <div style={{ width: '8px', height: '8px', borderRadius: '50%', backgroundColor: item.color }} />
                                 <Text size="xs" c="dimmed" fw={600}>{item.tooltip}</Text>
                             </div>
                         ))}
@@ -397,65 +459,130 @@ function Tracker() {
                 </div>
             </section>
 
-            <div className="tracker-board-scroll">
-                <DndContext
-                    sensors={sensors}
-                    collisionDetection={closestCorners}
-                    onDragStart={onDragStart}
-                    onDragEnd={onDragEnd}
-                >
-                <div className="tracker-tab-strip">
-                    {STATUSES.map(status => (
+            <div className="tracker-view-bar">
+                <div className="tracker-view-tabs" role="tablist" aria-label="Tracker view">
+                    <button
+                        type="button"
+                        role="tab"
+                        aria-selected={viewMode === 'board'}
+                        className={`tracker-view-tab${viewMode === 'board' ? ' active' : ''}`}
+                        onClick={() => changeView('board')}
+                    >
+                        <Table size={16} weight="bold" /> Board
+                    </button>
+                    <button
+                        type="button"
+                        role="tab"
+                        aria-selected={viewMode === 'list'}
+                        className={`tracker-view-tab${viewMode === 'list' ? ' active' : ''}`}
+                        onClick={() => changeView('list')}
+                    >
+                        <ListBullets size={16} weight="bold" /> List
+                    </button>
+                    <button
+                        type="button"
+                        role="tab"
+                        aria-selected={viewMode === 'chart'}
+                        className={`tracker-view-tab${viewMode === 'chart' ? ' active' : ''}`}
+                        onClick={() => changeView('chart')}
+                    >
+                        <ChartBar size={16} weight="bold" /> Chart
+                    </button>
+                </div>
+                <div className="tracker-view-extra">
+                    {viewMode === 'board' && (
                         <button
-                            key={status}
-                            className={`tracker-tab ${activeColumn === status ? 'active' : ''}`}
-                            onClick={() => setActiveColumn(status)}
+                            type="button"
+                            className={`tracker-closed-toggle${showClosed ? ' active' : ''}`}
+                            onClick={() => setShowClosed(open => !open)}
                         >
-                            {status}
-                            <span className="tab-count">{columns[status].length}</span>
+                            {showClosed ? 'Hide closed' : `Show closed (${closedCount})`}
                         </button>
-                    ))}
+                    )}
+                    <button type="button" className="tracker-export-link" onClick={exportToCSV}>
+                        Export CSV
+                    </button>
                 </div>
-                <div className="tracker-board">
-                    {STATUSES.map(status => (
-                        <div key={status} className={`tracker-column-wrapper ${activeColumn === status ? 'active' : ''}`}>
-                            <Column
-                                status={status}
-                                jobs={columns[status]}
-                                onEdit={openModal}
-                                onAdd={openModal}
-                                searchValue={columnSearch[status]}
-                                onSearchChange={val => setColumnSearch(prev => ({ ...prev, [status]: val }))}
-                                totalCount={columnCounts[status]}
-                            />
+            </div>
+
+            {viewMode === 'list' && (
+                <TrackerListView
+                    jobs={trackedJobs}
+                    onEdit={openModal}
+                    onQuickStatus={(job, status) => updateJobStatus(job.id, status)}
+                    onArchive={cardActions.onArchive!}
+                    onRestore={cardActions.onRestore!}
+                />
+            )}
+
+            {viewMode === 'chart' && (
+                <TrackerFunnel
+                    jobs={trackedJobs}
+                    sharedSummary={sharedSummary}
+                    onClearShared={clearSharedSummary}
+                />
+            )}
+
+            {viewMode === 'board' && (
+                <>
+                    {archivedCount > 0 && !showClosed && (
+                        <div className="tracker-archived-note">
+                            {archivedCount} archived application{archivedCount === 1 ? '' : 's'} hidden — see List → Archived.
                         </div>
-                    ))}
-                </div>
+                    )}
+                    <div className="tracker-board-scroll">
+                        <DndContext
+                            sensors={sensors}
+                            collisionDetection={closestCorners}
+                            onDragStart={onDragStart}
+                            onDragEnd={onDragEnd}
+                        >
+                        <div className="tracker-tab-strip">
+                            {boardStatuses.map(status => (
+                                <button
+                                    key={status}
+                                    className={`tracker-tab ${currentColumn === status ? 'active' : ''}`}
+                                    onClick={() => setActiveColumn(status)}
+                                >
+                                    {statusLabel(status)}
+                                    <span className="tab-count">{columns[status].length}</span>
+                                </button>
+                            ))}
+                        </div>
+                        <div className="tracker-board">
+                            {boardStatuses.map(status => (
+                                <div key={status} className={`tracker-column-wrapper ${currentColumn === status ? 'active' : ''}`}>
+                                    <Column
+                                        status={status}
+                                        jobs={columns[status]}
+                                        onEdit={openModal}
+                                        onAdd={openModal}
+                                        searchValue={columnSearch[status]}
+                                        onSearchChange={val => setColumnSearch(prev => ({ ...prev, [status]: val }))}
+                                        totalCount={columnCounts[status]}
+                                        actions={cardActions}
+                                    />
+                                </div>
+                            ))}
+                        </div>
 
-                    <DragOverlay>
-                        {activeJob ? <JobCard job={activeJob} /> : null}
-                    </DragOverlay>
-                </DndContext>
-            </div>
-
-            <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '20px', paddingRight: '10px' }}>
-                <button 
-                    onClick={exportToCSV}
-                    style={{ backgroundColor: 'transparent', color: 'var(--text-light)', border: 'none', fontSize: '12px', textDecoration: 'underline', padding: 0, margin: 0, boxShadow: 'none' }}
-                >
-                    Export tracking data to CSV
-                </button>
-            </div>
+                            <DragOverlay>
+                                {activeJob ? <div className="tracker-drag-preview">{activeJob.company} · {activeJob.role}</div> : null}
+                            </DragOverlay>
+                        </DndContext>
+                    </div>
+                </>
+            )}
 
             {actorUser && <AgentPanel open={agentTabOpen} onClose={() => setAgentTabOpen(false)} />}
 
-            <JobModal 
-                opened={modalOpen} 
-                onClose={() => setModalOpen(false)} 
-                editingJob={editingJob} 
-                initialStatus={initialStatus} 
-                onSave={handleSave} 
-                onDelete={handleDelete} 
+            <JobModal
+                opened={modalOpen}
+                onClose={() => setModalOpen(false)}
+                editingJob={editingJob}
+                initialStatus={initialStatus}
+                onSave={handleSave}
+                onDelete={handleDelete}
             />
         </div>
     );

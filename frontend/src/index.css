@@ -14,7 +14,7 @@
     --text-light: #6b7280;
     --text-gray: #888;
     --text-slate: #475569;
-    --table-th-color: #94a3b8;
+    --table-th-color: #64748b;
     --table-td-color: #334155;
     --badge-bg: #e4e6ea;
     --hover-bg: rgba(9, 30, 66, 0.08);
@@ -44,7 +44,7 @@
     --white: #1e2126;
     --text-dark: #e8eaed;
     --text-muted: #9aa5b1;
-    --text-light: #6b7280;
+    --text-light: #9ca3af;
     --text-gray: #9aa5b1;
     --text-slate: #cbd5e1;
     --table-th-color: #8a94a6;
@@ -78,6 +78,7 @@
 [data-theme="dark"] .agent-hub .agent-approve:hover,
 [data-theme="dark"] .agent-approve:hover {
     background: #3a9e6e;
+    color: #fff;
 }
 [data-theme="dark"] .settings-agent-status-approved {
     background: rgba(58, 158, 110, 0.16);
@@ -102,6 +103,7 @@
 [data-theme="dark"] .agent-hub .agent-approve:hover,
 [data-theme="dark"] .agent-approve:hover {
     background: #3a9e6e;
+    color: #fff;
 }
 [data-theme="dark"] .agent-hub .agent-reject:hover,
 [data-theme="dark"] .agent-reject:hover {
@@ -201,7 +203,7 @@ header {
     padding: 25px 30px;
     margin: 25px 0;
     box-shadow: var(--shadow);
-    border: 1px solid var(--border-color);
+    border: 1px solid var(--border-light);
     transition: transform var(--transition), box-shadow var(--transition);
 }
 
@@ -232,7 +234,7 @@ button {
 
 }
 
-button:hover {
+button:hover:where(:not(:disabled)) {
     background-color: var(--button-hover-color);
     transform: translateY(-1px);
     box-shadow: 0 3px 10px rgba(45, 122, 79, 0.3);

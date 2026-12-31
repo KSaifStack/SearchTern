@@ -22,9 +22,11 @@
     "@phosphor-icons/react": "^2.1.10",
     "@supabase/supabase-js": "^2.115.0",
     "@vercel/speed-insights": "^2.0.0",
+    "chart.js": "^4.6.4",
     "dayjs": "^1.11.20",
     "posthog-js": "^1.467.14",
     "react": "^19.2.6",
+    "react-chartjs-2": "^6.0.2",
     "react-dom": "^19.2.6",
     "react-pdf": "^11.0.0",
     "react-router-dom": "^7.15.0"

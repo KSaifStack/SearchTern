@@ -1,6 +1,8 @@
 import { createContext, useContext } from 'react';
 import type { ActivityEvent, JobStatus, TrackedJob } from './TrackerContext';
 
+export type AddJobInput = Omit<TrackedJob, 'id' | 'status' | 'dateAdded'> & { dateAdded?: string };
+
 export interface TrackerContextType {
     trackedJobs: TrackedJob[];
     activityLog: ActivityEvent[];
@@ -9,7 +11,7 @@ export interface TrackerContextType {
      * Add a job to the tracker. The stable fingerprint id is computed
      * internally from company + role + location — do NOT pass a DB id.
      */
-    addJob: (job: Omit<TrackedJob, 'id' | 'status' | 'dateAdded'>, status?: JobStatus) => void;
+    addJob: (job: AddJobInput, status?: JobStatus) => void;
     updateJobStatus: (id: string, newStatus: JobStatus) => void;
     editJob: (id: string, updatedFields: Partial<TrackedJob>) => void;
     removeJob: (id: string) => void;

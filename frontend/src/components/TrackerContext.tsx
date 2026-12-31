@@ -6,8 +6,15 @@ import { supabase } from '../lib/supabase';
 import { useAuth } from './useAuth';
 import { captureEvent } from '../lib/posthog';
 import { TrackerContext } from './useTracker';
+import { normalizeStatus, STATUSES } from '../utils/jobStatus';
+import { buildStageHistory, getStageHistory } from '../utils/tracker';
 
-export type JobStatus = 'Saved' | 'Applied' | 'Interview' | 'Offer' | 'Rejected';
+export type JobStatus = 'Saved' | 'Applied' | 'OA' | 'Interview' | 'Offer' | 'Rejected' | 'Ghosted' | 'Withdrawn';
+
+export interface StageEvent {
+    status: JobStatus;
+    at: string;
+}
 
 export interface TrackedJob {
     /** Stable content-based fingerprint — immune to backend ID rotation. */
@@ -20,6 +27,17 @@ export interface TrackedJob {
     dateAdded: string;
     dateApplied?: string;
     notes?: string;
+    /** Every move, oldest first. Drives funnel/response-time charts. */
+    stageHistory?: StageEvent[];
+    nextStep?: string;
+    /** YYYY-MM-DD */
+    nextStepDate?: string;
+    /** 1 = high, 2 = medium, 3 = low */
+    priority?: number;
+    resumeVersion?: string;
+    compensation?: string;
+    contact?: string;
+    archived?: boolean;
 }
 
 export interface ActivityEvent {
@@ -34,6 +52,7 @@ export interface ActivityEvent {
 
 const LS_JOBS = 'searchtern_tracker_v2';
 const LS_ACTIVITY = 'searchtern_activity';
+const LS_META = 'searchtern_tracker_meta_v1';
 
 // Saved jobs belong to an identity, not to the browser. The bare keys are the
 // guest (device) copy; a signed-in user gets `…::<user id>`. Sharing one key
@@ -50,6 +69,82 @@ function loadLocal<T>(key: string, fallback: T): T {
     }
 }
 
+type ExtraMeta = Pick<TrackedJob, 'stageHistory' | 'nextStep' | 'nextStepDate' | 'priority' | 'resumeVersion' | 'compensation' | 'contact' | 'archived'>;
+
+function sanitizeHistory(raw: unknown): StageEvent[] | undefined {
+    if (!Array.isArray(raw)) return undefined;
+    const events: StageEvent[] = [];
+    for (const item of raw) {
+        if (!item || typeof item !== 'object') continue;
+        const row = item as Record<string, unknown>;
+        if (typeof row.status !== 'string' || typeof row.at !== 'string') continue;
+        if (!STATUSES.includes(row.status as JobStatus)) continue;
+        if (Number.isNaN(new Date(row.at).getTime())) continue;
+        events.push({ status: row.status as JobStatus, at: row.at });
+    }
+    return events.length ? events.sort((a, b) => new Date(a.at).getTime() - new Date(b.at).getTime()) : undefined;
+}
+
+function sanitizePriority(value: unknown): number | undefined {
+    const num = Number(value);
+    return num === 1 || num === 2 || num === 3 ? num : undefined;
+}
+
+function normalizeJob(job: TrackedJob): TrackedJob {
+    return {
+        ...job,
+        status: normalizeStatus(job.status),
+        stageHistory: sanitizeHistory(job.stageHistory),
+        priority: sanitizePriority(job.priority),
+        archived: job.archived === true || undefined,
+    };
+}
+
+function loadJobs(key: string): TrackedJob[] {
+    const rows = loadLocal<TrackedJob[]>(key, []);
+    return Array.isArray(rows) ? rows.filter(Boolean).map(normalizeJob) : [];
+}
+
+function readMeta(ownerId: string | null): Record<string, ExtraMeta> {
+    const raw = loadLocal<Record<string, ExtraMeta>>(scopedKey(LS_META, ownerId), {});
+    return raw && typeof raw === 'object' ? raw : {};
+}
+
+function writeMeta(ownerId: string | null, jobs: TrackedJob[]) {
+    try {
+        const meta: Record<string, ExtraMeta> = {};
+        for (const job of jobs) {
+            const entry: ExtraMeta = {};
+            if (job.stageHistory?.length) entry.stageHistory = job.stageHistory;
+            if (job.nextStep) entry.nextStep = job.nextStep;
+            if (job.nextStepDate) entry.nextStepDate = job.nextStepDate;
+            if (job.priority) entry.priority = job.priority;
+            if (job.resumeVersion) entry.resumeVersion = job.resumeVersion;
+            if (job.compensation) entry.compensation = job.compensation;
+            if (job.contact) entry.contact = job.contact;
+            if (job.archived) entry.archived = true;
+            if (Object.keys(entry).length > 0) meta[job.id] = entry;
+        }
+        localStorage.setItem(scopedKey(LS_META, ownerId), JSON.stringify(meta));
+    } catch {
+        // Private mode / quota: tracker still works for this session.
+    }
+}
+
+/** The cloud table stores the original columns only; extra fields stay in local metadata. */
+function applyMeta(jobs: TrackedJob[], meta: Record<string, ExtraMeta>): TrackedJob[] {
+    return jobs.map(job => {
+        const extra = meta[job.id];
+        if (!extra) return job;
+        return normalizeJob({
+            ...job,
+            ...extra,
+            stageHistory: extra.stageHistory ?? job.stageHistory,
+            archived: extra.archived ?? job.archived,
+        });
+    });
+}
+
 interface DbRow {
     fingerprint: string;
     company: string;
@@ -63,7 +158,7 @@ interface DbRow {
 }
 
 function dbRowToJob(row: DbRow): TrackedJob {
-    return {
+    return normalizeJob({
         id: row.fingerprint,
         company: row.company,
         role: row.role,
@@ -73,7 +168,7 @@ function dbRowToJob(row: DbRow): TrackedJob {
         dateAdded: row.date_added,
         dateApplied: row.date_applied ?? undefined,
         notes: row.notes ?? undefined,
-    };
+    });
 }
 
 function jobToDbRow(job: TrackedJob, userId: string) {
@@ -94,7 +189,7 @@ function jobToDbRow(job: TrackedJob, userId: string) {
 export const TrackerProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
     const { user } = useAuth();
 
-    const [trackedJobs, setTrackedJobs] = useState<TrackedJob[]>(() => loadLocal<TrackedJob[]>(LS_JOBS, []));
+    const [trackedJobs, setTrackedJobs] = useState<TrackedJob[]>(() => loadJobs(LS_JOBS));
     const [activityLog, setActivityLog] = useState<ActivityEvent[]>(() => loadLocal<ActivityEvent[]>(LS_ACTIVITY, []));
     const [syncing, setSyncing] = useState(false);
     const [pendingMerge, setPendingMerge] = useState<{ local: TrackedJob[], cloud: TrackedJob[], userId: string } | null>(null);
@@ -106,7 +201,8 @@ export const TrackerProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const currentOwner = user?.id ?? null;
     if (currentOwner !== ownerId) {
         setOwnerId(currentOwner);
-        setTrackedJobs(loadLocal<TrackedJob[]>(scopedKey(LS_JOBS, currentOwner), []));
+        const loaded = loadJobs(scopedKey(LS_JOBS, currentOwner));
+        setTrackedJobs(applyMeta(loaded, readMeta(currentOwner)));
         setActivityLog(loadLocal<ActivityEvent[]>(scopedKey(LS_ACTIVITY, currentOwner), []));
         setPendingMerge(null);
     }
@@ -118,6 +214,7 @@ export const TrackerProvider: React.FC<{ children: React.ReactNode }> = ({ child
         } catch {
             // Private mode / quota: the session still works, it just won't persist.
         }
+        writeMeta(ownerId, trackedJobs);
     }, [trackedJobs, ownerId]);
 
     useEffect(() => {
@@ -142,14 +239,14 @@ export const TrackerProvider: React.FC<{ children: React.ReactNode }> = ({ child
             return;
         }
         if (data) {
-            const cloudJobs = (data as DbRow[]).map(dbRowToJob);
+            const cloudJobs = applyMeta((data as DbRow[]).map(dbRowToJob), readMeta(userId));
 
             // Merge logic: only jobs saved on this device while signed OUT may
             // be offered to the account — they are the guest cache, which is
             // the only place an anonymous session can write. In-memory rows
             // belong to the signed-in account, so they are never candidates.
             const cloudIds = new Set(cloudJobs.map(j => j.id));
-            const localOnly = loadLocal<TrackedJob[]>(LS_JOBS, []).filter(j => !cloudIds.has(j.id));
+            const localOnly = loadJobs(LS_JOBS).filter(j => !cloudIds.has(j.id));
             if (localOnly.length > 0) {
                 // Instead of automatic upload, ask the user
                 setPendingMerge({ local: localOnly, cloud: cloudJobs, userId });
@@ -197,7 +294,7 @@ export const TrackerProvider: React.FC<{ children: React.ReactNode }> = ({ child
                 localStorage.removeItem(LS_JOBS);
                 return;
             }
-            const left = loadLocal<TrackedJob[]>(LS_JOBS, []).filter(j => !ids.has(j.id));
+            const left = loadJobs(LS_JOBS).filter(j => !ids.has(j.id));
             if (left.length) localStorage.setItem(LS_JOBS, JSON.stringify(left));
             else localStorage.removeItem(LS_JOBS);
         } catch {
@@ -253,16 +350,38 @@ export const TrackerProvider: React.FC<{ children: React.ReactNode }> = ({ child
         });
     };
 
-    const addJob = (job: Omit<TrackedJob, 'id' | 'status' | 'dateAdded'>, status: JobStatus = 'Saved') => {
+    const persistUpdate = (updated: TrackedJob, userId: string) => {
+        if (!supabase || !user?.id) return;
+        supabase
+            .from('tracked_jobs')
+            .update(jobToDbRow(updated, userId))
+            .eq('user_id', user.id)
+            .eq('fingerprint', updated.id)
+            .then(({ error }) => { if (error) console.error('Supabase editJob error:', error); });
+    };
+
+    const addJob = (job: Omit<TrackedJob, 'id' | 'status' | 'dateAdded'> & { dateAdded?: string }, status: JobStatus = 'Saved') => {
         const fingerprint = makeJobFingerprint(job.company, job.role, job.location);
-        const newJob: TrackedJob = { ...job, id: fingerprint, status, dateAdded: new Date().toISOString() };
-        captureEvent('job_tracked', { status, signed_in: Boolean(user) });
+        const normalizedStatus = normalizeStatus(status);
+        const dateAdded = job.dateAdded || new Date().toISOString();
+        const dateApplied = job.dateApplied || (normalizedStatus !== 'Saved' ? dateAdded : undefined);
+        const newJob: TrackedJob = normalizeJob({
+            ...job,
+            id: fingerprint,
+            status: normalizedStatus,
+            dateAdded,
+            dateApplied,
+            stageHistory: job.stageHistory?.length
+                ? sanitizeHistory(job.stageHistory)
+                : buildStageHistory(normalizedStatus, dateAdded, dateApplied),
+        });
+        captureEvent('job_tracked', { status: normalizedStatus, signed_in: Boolean(user) });
 
         setTrackedJobs(prev => {
             if (prev.some(j => j.id === fingerprint)) return prev;
             return [...prev, newJob];
         });
-        logActivity({ type: 'added', company: job.company, role: job.role, to: status });
+        logActivity({ type: 'added', company: job.company, role: job.role, to: normalizedStatus });
 
         if (supabase && user?.id) {
             supabase
@@ -273,50 +392,62 @@ export const TrackerProvider: React.FC<{ children: React.ReactNode }> = ({ child
     };
 
     const updateJobStatus = (id: string, newStatus: JobStatus) => {
-        const existing = trackedJobs.find(j => j.id === id);
-        if (existing && existing.status !== newStatus) {
-            captureEvent('job_status_changed', { from: existing.status, to: newStatus });
+        const targetStatus = normalizeStatus(newStatus);
+        const target = trackedJobs.find(j => j.id === id);
+        if (!target) return;
+        const now = new Date().toISOString();
+        if (target && target.status !== targetStatus) {
+            captureEvent('job_status_changed', { from: target.status, to: targetStatus });
         }
         setTrackedJobs(prev => prev.map(job => {
-            if (job.id === id) {
-                logActivity({ type: 'status_change', company: job.company, role: job.role, from: job.status, to: newStatus });
-                const updated = { ...job, status: newStatus };
-                if (supabase && user?.id) {
-                    supabase
-                        .from('tracked_jobs')
-                        .update({ status: newStatus })
-                        .eq('user_id', user.id)
-                        .eq('fingerprint', id)
-                        .then(({ error }) => { if (error) console.error('Supabase updateStatus error:', error); });
-                }
-                return updated;
-            }
-            return job;
+            if (job.id !== id) return job;
+            if (job.status === targetStatus) return job;
+            logActivity({ type: 'status_change', company: job.company, role: job.role, from: job.status, to: targetStatus });
+            const history = getStageHistory(job);
+            const updated = normalizeJob({
+                ...job,
+                status: targetStatus,
+                dateApplied: job.dateApplied || (targetStatus !== 'Saved' ? now : undefined),
+                stageHistory: [...history, { status: targetStatus, at: now }],
+            });
+            persistUpdate(updated, user?.id ?? '');
+            return updated;
         }));
     };
 
     const editJob = (id: string, updatedFields: Partial<TrackedJob>) => {
-        const existing = trackedJobs.find(j => j.id === id);
-        if (existing && updatedFields.status && updatedFields.status !== existing.status) {
-            captureEvent('job_status_changed', { from: existing.status, to: updatedFields.status });
+        const target = trackedJobs.find(j => j.id === id);
+        if (!target) return;
+        const nextStatus = updatedFields.status ? normalizeStatus(updatedFields.status) : undefined;
+        if (nextStatus && nextStatus !== target.status) {
+            captureEvent('job_status_changed', { from: target.status, to: nextStatus });
         }
+        const now = new Date().toISOString();
         setTrackedJobs(prev => prev.map(job => {
-            if (job.id === id) {
-                if (updatedFields.status && updatedFields.status !== job.status) {
-                    logActivity({ type: 'status_change', company: job.company, role: job.role, from: job.status, to: updatedFields.status });
-                }
-                const updated = { ...job, ...updatedFields };
-                if (supabase && user?.id) {
-                    supabase
-                        .from('tracked_jobs')
-                        .update(jobToDbRow(updated, user.id))
-                        .eq('user_id', user.id)
-                        .eq('fingerprint', id)
-                        .then(({ error }) => { if (error) console.error('Supabase editJob error:', error); });
-                }
-                return updated;
+            if (job.id !== id) return job;
+            const nextStatusValue = updatedFields.status ? normalizeStatus(updatedFields.status) : job.status;
+            if (nextStatusValue !== job.status) {
+                logActivity({ type: 'status_change', company: job.company, role: job.role, from: job.status, to: nextStatusValue });
             }
-            return job;
+            const history = getStageHistory(job);
+            const statusChanged = nextStatusValue !== job.status;
+            const stageHistory = updatedFields.stageHistory
+                ? sanitizeHistory(updatedFields.stageHistory)
+                : statusChanged
+                    ? [...history, { status: nextStatusValue, at: now }]
+                    : job.stageHistory;
+            const nextDateApplied = updatedFields.dateApplied !== undefined
+                ? (updatedFields.dateApplied || undefined)
+                : (job.dateApplied || (nextStatusValue !== 'Saved' ? now : undefined));
+            const updated = normalizeJob({
+                ...job,
+                ...updatedFields,
+                status: nextStatusValue,
+                dateApplied: nextDateApplied,
+                stageHistory,
+            });
+            persistUpdate(updated, user?.id ?? '');
+            return updated;
         }));
     };
 

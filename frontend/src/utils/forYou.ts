@@ -3,7 +3,7 @@ import { supabase } from '../lib/supabase'
 
 /**
  * "For You" profile: the onboarding answers that drive the curated feed and the
- * optional 3-day match email.
+ * optional weekly match email.
  *
  * Like jobFilterPrefs, guests keep it in localStorage and signed-in users also
  * get a copy in Supabase user_metadata. Only the matching fields (never links
@@ -14,7 +14,7 @@ import { supabase } from '../lib/supabase'
  */
 
 export type WorkAuth = 'citizen' | 'permanent_resident' | 'f1_opt' | 'h1b' | 'other_sponsor' | ''
-export type DigestCadence = '3days' | 'weekly'
+export type DigestCadence = 'weekly'
 
 export interface ForYouProfile {
   college: string
@@ -33,7 +33,7 @@ export interface ForYouProfile {
   digestOptIn: boolean
   /** How many matches each email lists, 1–5. */
   dailyCount: number
-  /** Email cadence: every 3 days (existing default) or once a week. */
+  /** Email cadence: once a week (weekly only for now). */
   digestCadence: DigestCadence
   completedAt: string
 }
@@ -52,7 +52,7 @@ export const EMPTY_PROFILE: ForYouProfile = {
   workAuth: '',
   digestOptIn: false,
   dailyCount: 5,
-  digestCadence: '3days',
+  digestCadence: 'weekly',
   completedAt: '',
 }
 
@@ -242,7 +242,7 @@ function sanitize(raw: unknown): ForYouProfile | null {
     workAuth: WORK_AUTH_OPTIONS.some(o => o.value === auth) ? auth : '',
     digestOptIn: r.digestOptIn === true,
     dailyCount: clampDailyCount(r.dailyCount),
-    digestCadence: r.digestCadence === 'weekly' ? 'weekly' : '3days',
+    digestCadence: 'weekly',
     completedAt,
   }
 }

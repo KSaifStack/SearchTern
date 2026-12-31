@@ -1,12 +1,25 @@
-import { useState, useEffect } from 'react';
-import { Link } from 'react-router-dom';
-import { Text, Divider, RingProgress } from '@mantine/core';
+import { useEffect, useMemo, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import { Text } from '@mantine/core';
+import { notifications } from '@mantine/notifications';
+import { ArrowUpRight, BookmarkSimple, Sparkle } from '@phosphor-icons/react';
 import { getRecent } from '../services/internshipmanager';
 import { useTracker } from '../components/useTracker';
 import type { ActivityEvent } from '../components/TrackerContext';
+import { CompanyFavicon } from '../components/CompanyFavicon';
+import { useAuth } from '../components/useAuth';
+import { useForYou } from '../components/useForYou';
 import { trimLocations } from '../utils/locationFilter';
 import { KOFI_URL } from '../utils/support';
 import { captureEvent } from '../lib/posthog';
+import { rankJobs } from '../utils/forYou';
+import type { ForYouProfile } from '../utils/forYou';
+import { ACTIVE_STATUSES, statusColor, statusLabel } from '../utils/jobStatus';
+import {
+    addDays, dateKey, formatShortDate, getAppliedDate, getAttentionItems, getStageHistory,
+    getStaleInfo, isoDate, parseDateOnly, startOfWeek,
+} from '../utils/tracker';
+import { makeJobFingerprint } from '../utils/jobFingerprint';
 import '../styles/Home.css';
 
 interface Job {
@@ -18,6 +31,19 @@ interface Job {
     link: string;
     type?: string;
     season?: string;
+    category?: string;
+    visa_sponsor?: boolean;
+}
+
+const GOAL_KEY = 'searchtern_weekly_goal';
+
+function readGoal(): number {
+    try {
+        const raw = Number(localStorage.getItem(GOAL_KEY));
+        return Number.isFinite(raw) && raw >= 1 ? Math.min(50, Math.round(raw)) : 5;
+    } catch {
+        return 5;
+    }
 }
 
 function formatTimeAgo(isoString: string): string {
@@ -33,14 +59,19 @@ function formatTimeAgo(isoString: string): string {
 function activityDescription(event: ActivityEvent): string {
     if (event.type === 'added') return `Saved ${event.company} to tracker`;
     if (event.type === 'removed') return `Removed ${event.company} from tracker`;
-    if (event.type === 'status_change') return `Moved ${event.company} → ${event.to}`;
+    if (event.type === 'status_change') return `Moved ${event.company} → ${event.to ? statusLabel(event.to) : ''}`;
     return '';
 }
 
 function Home() {
+    const navigate = useNavigate();
+    const { user } = useAuth();
+    const { trackedJobs, activityLog, addJob, removeJob, updateJobStatus, editJob, isJobTracked } = useTracker();
+    const { actorId, profile, saveProfile, openOnboarding } = useForYou();
     const [jobs, setJobs] = useState<Job[]>([]);
     const [loading, setLoading] = useState(true);
-    const { trackedJobs, activityLog } = useTracker();
+    const [weeklyGoal, setWeeklyGoal] = useState(readGoal);
+    const [digestBusy, setDigestBusy] = useState(false);
 
     useEffect(() => {
         getRecent().then(res => {
@@ -49,157 +80,410 @@ function Home() {
         });
     }, []);
 
-    // Tracker status breakdown for the ring chart
-    const total = trackedJobs.length;
-    const ringData = total > 0 ? [
-        { value: Math.round((trackedJobs.filter(j => j.status === 'Saved').length / total) * 100), color: 'gray', tooltip: `Saved: ${trackedJobs.filter(j => j.status === 'Saved').length}` },
-        { value: Math.round((trackedJobs.filter(j => j.status === 'Applied').length / total) * 100), color: 'blue', tooltip: `Applied: ${trackedJobs.filter(j => j.status === 'Applied').length}` },
-        { value: Math.round((trackedJobs.filter(j => j.status === 'Interview').length / total) * 100), color: 'yellow', tooltip: `Interview: ${trackedJobs.filter(j => j.status === 'Interview').length}` },
-        { value: Math.round((trackedJobs.filter(j => j.status === 'Offer').length / total) * 100), color: 'green', tooltip: `Offer: ${trackedJobs.filter(j => j.status === 'Offer').length}` },
-        { value: Math.round((trackedJobs.filter(j => j.status === 'Rejected').length / total) * 100), color: 'red', tooltip: `Rejected: ${trackedJobs.filter(j => j.status === 'Rejected').length}` },
-    ].filter(s => s.value > 0) : [{ value: 100, color: '#e9ecef', tooltip: 'No data yet' }];
+    useEffect(() => {
+        try { localStorage.setItem(GOAL_KEY, String(weeklyGoal)); } catch { /* ignore */ }
+    }, [weeklyGoal]);
 
-    // Show jobs from past 48 hours
-    const recentJobs = jobs
-        .filter(j => {
-            const d = parseFloat(String(j.date));
-            return d >= 0 && d < 2; // Last 48 hours
-        })
-        .sort((a, b) => {
-            const aNum = parseFloat(String(a.date));
-            const bNum = parseFloat(String(b.date));
-            return aNum - bNum; // Newest first
-        })
-        .slice(0, 6);
+    const today = useMemo(() => new Date(), []);
+    const weekStart = useMemo(() => startOfWeek(today), [today]);
 
-    const recentActivity = activityLog.slice(0, 6);
-    const todayCount = jobs.filter(j => parseFloat(String(j.date)) === 0).length;
+    const appliedThisWeek = useMemo(() => {
+        const start = weekStart.getTime();
+        const end = new Date(today.getFullYear(), today.getMonth(), today.getDate(), 23, 59, 59).getTime();
+        return trackedJobs.filter(job => {
+            if (job.archived || job.status === 'Saved') return false;
+            const applied = parseDateOnly(getAppliedDate(job));
+            return Boolean(applied && applied.getTime() >= start && applied.getTime() <= end);
+        }).length;
+    }, [trackedJobs, weekStart, today]);
+
+    const streak = useMemo(() => {
+        const days = new Set<string>();
+        activityLog.forEach(event => days.add(dateKey(event.timestamp)));
+        trackedJobs.forEach(job => {
+            if (job.dateAdded) days.add(dateKey(job.dateAdded));
+            getStageHistory(job).forEach(event => days.add(dateKey(event.at)));
+        });
+        let cursor = new Date();
+        if (!days.has(dateKey(cursor))) {
+            cursor = addDays(cursor, -1);
+            if (!days.has(dateKey(cursor))) return 0;
+        }
+        let count = 0;
+        while (days.has(dateKey(cursor))) {
+            count += 1;
+            cursor = addDays(cursor, -1);
+        }
+        return count;
+    }, [activityLog, trackedJobs]);
+
+    const attention = useMemo(() => getAttentionItems(trackedJobs), [trackedJobs]);
+    const attentionJobIds = useMemo(() => new Set(attention.map(item => item.job.id)), [attention]);
+    const overdueCount = attention.filter(item => item.kind !== 'upcoming').length;
+    const upcomingCount = attention.filter(item => item.kind === 'upcoming').length;
+    const attentionCount = attentionJobIds.size;
+
+    const forYouPicks = useMemo(() => {
+        if (profile) return rankJobs(jobs, profile, 6);
+        return [...jobs]
+            .sort((a, b) => parseFloat(String(a.date)) - parseFloat(String(b.date)))
+            .slice(0, 6)
+            .map(job => ({ job, score: 0, reasons: [] as string[] }));
+    }, [jobs, profile]);
+
+    const pipeline = useMemo(() => {
+        const items = new Map(attention.map(item => [item.job.id, item]));
+        const active = trackedJobs.filter(job =>
+            !job.archived && ACTIVE_STATUSES.includes(job.status) && job.status !== 'Saved'
+        );
+        const kindOrder = { upcoming: 0, overdue: 1, ghosted: 2 } as const;
+        return [...active]
+            .sort((a, b) => {
+                const ai = items.get(a.id);
+                const bi = items.get(b.id);
+                const ak = ai ? kindOrder[ai.kind] : 9;
+                const bk = bi ? kindOrder[bi.kind] : 9;
+                if (ak !== bk) return ak - bk;
+                if (ai?.dueDate && bi?.dueDate) return (parseDateOnly(ai.dueDate)?.getTime() ?? 0) - (parseDateOnly(bi.dueDate)?.getTime() ?? 0);
+                if (ai?.days !== undefined && bi?.days !== undefined) return bi.days - ai.days;
+                const aDate = parseDateOnly(getAppliedDate(a) || a.dateAdded)?.getTime() ?? 0;
+                const bDate = parseDateOnly(getAppliedDate(b) || b.dateAdded)?.getTime() ?? 0;
+                return bDate - aDate;
+            })
+            .slice(0, 8)
+            .map(job => ({ job, item: items.get(job.id) }));
+    }, [trackedJobs, attention]);
+
+    const digestSelection: 'off' | 'weekly' = profile
+        ? (profile.digestOptIn ? 'weekly' : 'off')
+        : 'off';
+
+    const setDigest = async (next: 'off' | 'weekly') => {
+        if (!profile) {
+            if (actorId) openOnboarding();
+            else navigate(`/auth?tab=signup&next=${encodeURIComponent('/')}`);
+            return;
+        }
+        setDigestBusy(true);
+        const nextProfile: ForYouProfile = {
+            ...profile,
+            digestOptIn: next !== 'off',
+            digestCadence: 'weekly',
+        };
+        const res = await saveProfile(nextProfile);
+        setDigestBusy(false);
+        if (!res.ok) {
+            notifications.show({ title: 'Could not update match emails', message: res.error, color: 'red' });
+            return;
+        }
+        captureEvent('home_digest_cadence_changed', { cadence: next });
+        if (next !== 'off' && !res.emailConfigured) {
+            notifications.show({
+                title: 'Match emails are saved, but delivery is not set up yet',
+                message: 'Ask the site admin to configure the email sender before emails can go out.',
+                color: 'orange',
+            });
+        }
+    };
+
+    const toggleSave = (job: Job) => {
+        const tracked = isJobTracked(job.company, job.role, job.location);
+        if (tracked) {
+            removeJob(makeJobFingerprint(job.company, job.role, job.location));
+        } else {
+            addJob({ company: job.company, role: job.role, location: job.location, link: job.link }, 'Saved');
+            captureEvent('job_saved', { surface: 'home_foryou_picks' });
+        }
+    };
+
+    const recentActivity = activityLog.slice(0, 4);
+    const goalValue = Math.max(1, weeklyGoal);
+    const goalPercent = Math.min(100, Math.round((appliedThisWeek / goalValue) * 100));
+    const goalLeft = Math.max(0, goalValue - appliedThisWeek);
 
     return (
         <main className="standard-layout home-layout">
+            {/* ── Today cockpit strip ── */}
+            <section className="feature home-cockpit-strip" aria-label="Today summary">
+                <div className="cockpit-tile goal-tile">
+                    <div className="cockpit-tile-label">Weekly goal</div>
+                    <div className="goal-line">
+                        <span className="goal-count">{appliedThisWeek}</span>
+                        <span className="goal-of">/</span>
+                        <input
+                            className="goal-input"
+                            type="number"
+                            min={1}
+                            max={50}
+                            value={weeklyGoal}
+                            aria-label="Weekly application goal"
+                            onChange={e => {
+                                const next = Number(e.target.value);
+                                setWeeklyGoal(Number.isFinite(next) ? Math.min(50, Math.max(1, Math.round(next))) : 1);
+                            }}
+                        />
+                        <span className="goal-unit">applied this week</span>
+                    </div>
+                    <div className="goal-progress" aria-hidden="true">
+                        <span className="goal-progress-fill" style={{ width: `${goalPercent}%` }} />
+                    </div>
+                    <div className="goal-sub">
+                        {goalLeft > 0 ? `${goalLeft} more to hit your goal` : 'Goal hit — nice work'}
+                        <span className="goal-dot">·</span>
+                        {streak} day streak
+                    </div>
+                </div>
 
-            {/* ── Stat Bar ── */}
-            <section className="feature stat-bar">
-                <div className="stat-item">
-                    <Text className="stat-item-title" c="dimmed" size="xs" fw={600} mb={6}>Total Listings</Text>
-                    <Text className="stat-item-value" fw={800} c="var(--text-dark)">
-                        {loading ? '—' : jobs.length.toLocaleString()}
-                    </Text>
+                <div className="cockpit-tile attention-tile">
+                    <div className="cockpit-tile-label">Needs attention</div>
+                    <div className="goal-line">
+                        <span className="goal-count">{attentionCount}</span>
+                        <span className="goal-unit">item{attentionCount === 1 ? '' : 's'} today</span>
+                    </div>
+                    <div className="attention-breakdown">
+                        <span className={overdueCount > 0 ? 'attention-hot' : undefined}>{overdueCount} overdue follow-up{overdueCount === 1 ? '' : 's'}</span>
+                        <span>{upcomingCount} next step{upcomingCount === 1 ? '' : 's'} this week</span>
+                    </div>
+                </div>
 
-                </div>
-                <Divider orientation="vertical" className="stat-divider" />
-                <div className="stat-item">
-                    <Text className="stat-item-title" c="dimmed" size="xs" fw={600} mb={6}>Posted Today</Text>
-                    <Text className="stat-item-value" fw={800} c="var(--text-dark)">
-                        {loading ? '—' : todayCount}
-                    </Text>
-                </div>
-                <Divider orientation="vertical" className="stat-divider" />
-                <div className="stat-item">
-                    <Text className="stat-item-title" c="dimmed" size="xs" fw={600} mb={6}>Tracked Apps</Text>
-                    <Text className="stat-item-value" fw={800} c="var(--text-dark)">
-                        {trackedJobs.length}
-                    </Text>
-                </div>
-                <Divider orientation="vertical" className="stat-divider" />
-                <div className="stat-ring-container">
-                    <RingProgress
-                        size={110}
-                        thickness={10}
-                        roundCaps
-                        sections={ringData}
-                        label={
-                            <div className="stat-ring-label">
-                                <Text fw={800} size="xl" lh={1}>{total > 0 ? total : 0}</Text>
-                                <Text c="dimmed" size="xs" fw={700} mt={2}>Total</Text>
-                            </div>
-                        }
-                    />
-                    <div className="stat-ring-legend">
-                        {ringData.filter(d => d.tooltip !== 'No data yet').map((item, idx) => (
-                            <div key={idx} className="stat-ring-legend-item">
-                                <div className="stat-ring-legend-dot" style={{ backgroundColor: item.color === 'gray' ? '#868e96' : item.color === 'blue' ? '#228be6' : item.color === 'yellow' ? '#fab005' : item.color === 'green' ? '#40c057' : '#fa5252' }} />
-                                <Text size="xs" c="dimmed" fw={600}>{item.tooltip}</Text>
-                            </div>
+                <div className="cockpit-tile digest-tile">
+                    <div className="cockpit-tile-label">Match emails</div>
+                    <div className="digest-segment" role="group" aria-label="Match email cadence">
+                        {([
+                            { key: 'off', label: 'Off' },
+                            { key: 'weekly', label: 'Weekly' },
+                        ] as const).map(option => (
+                            <button
+                                key={option.key}
+                                type="button"
+                                disabled={digestBusy || !profile}
+                                className={`digest-option${digestSelection === option.key ? ' active' : ''}`}
+                                onClick={() => void setDigest(option.key)}
+                            >
+                                {option.label}
+                            </button>
                         ))}
+                    </div>
+                    <div className="digest-sub">
+                        {!profile ? (
+                            <>
+                                {user || actorId ? 'Set up For You to choose when matches arrive. ' : 'Create an account to get match emails. '}
+                                <button
+                                    type="button"
+                                    className="digest-setup-link"
+                                    onClick={() => {
+                                        if (actorId) openOnboarding();
+                                        else navigate(`/auth?tab=signup&next=${encodeURIComponent('/')}`);
+                                    }}
+                                >
+                                    {actorId ? 'Set up For You →' : 'Sign up →'}
+                                </button>
+                            </>
+                        ) : digestSelection === 'off'
+                            ? 'Match emails are off.'
+                            : 'One email a week with your top matches.'}
                     </div>
                 </div>
             </section>
 
             {/* ── Two-column grid ── */}
             <div className="home-columns">
-
-                {/* Recent Jobs Card */}
-                <section className="feature home-card">
+                {/* For You Picks */}
+                <section className="feature home-card home-picks-card">
                     <div className="home-card-header">
-                        <Text className="home-card-title" fw={700}>Recent Jobs</Text>
-                        <Link to="/jobs" className="home-card-link">View all →</Link>
+                        <Text className="home-card-title" fw={700}>
+                            {profile ? 'For You Picks' : 'Newest Listings'}
+                        </Text>
+                        {profile ? (
+                            <Link to="/jobs?forYou=1" className="home-card-link">View all matches →</Link>
+                        ) : (
+                            <button
+                                type="button"
+                                className="home-personalize-btn"
+                                onClick={() => {
+                                    if (actorId) openOnboarding();
+                                    else navigate(`/auth?tab=signup&next=${encodeURIComponent('/')}`);
+                                }}
+                            >
+                                <Sparkle size={13} weight="fill" /> Personalize matches
+                            </button>
+                        )}
                     </div>
 
                     {loading ? (
                         <p className="home-empty">Loading...</p>
-                    ) : recentJobs.length === 0 ? (
+                    ) : forYouPicks.length === 0 ? (
                         <div className="home-empty-enhanced">
-                            <p>No recent listings in the last 48 hours.</p>
-                            <p className="mt-4">
-                                <strong>Try these:</strong>
-                            </p>
-                            <ul className="mt-2 space-y-1 text-sm">
-                                <li>Visit the <Link to="/jobs" className="home-card-link">full job board</Link> for all listings</li>
-                                <li>Check back later for hourly updates</li>
-                                <li>Use filters to narrow your search</li>
-                            </ul>
+                            <p>{profile ? 'No listings match your profile right now.' : 'No recent listings right now.'}</p>
+                            <p><Link to="/jobs" className="home-card-link">Browse all listings</Link></p>
                         </div>
                     ) : (
-                        recentJobs.map(job => (
-                            <a key={job.id} href={job.link} target="_blank" rel="noreferrer" className="recent-job-row" onClick={() => captureEvent('job_apply_clicked', { surface: 'home_recent' })}>
-                                <div className="recent-job-company-container">
-                                    <img
-                                        src={`https://www.google.com/s2/favicons?domain=${job.company.replace(/[^a-zA-Z0-9]/g, '').toLowerCase()}.com&sz=32`}
-                                        className="recent-job-company-icon"
-                                        onError={(e) => e.currentTarget.style.display = 'none'}
-                                        alt=""
-                                    />
-                                    <span className="recent-job-company">{job.company}</span>
-                                </div>
-                                <span className="recent-job-role">{job.role}</span>
-                                <span className="recent-job-location">{trimLocations(job.location)}</span>
-                            </a>
-                        ))
+                        <div className="picks-list">
+                            {forYouPicks.map(({ job, reasons }) => {
+                                const tracked = isJobTracked(job.company, job.role, job.location);
+                                return (
+                                    <div className="pick-row" key={job.id}>
+                                        <Link to={`/jobs/${job.id}`} className="pick-main">
+                                            <img
+                                                src={`https://www.google.com/s2/favicons?domain=${job.company.replace(/[^a-zA-Z0-9]/g, '').toLowerCase()}.com&sz=32`}
+                                                className="recent-job-company-icon"
+                                                onError={e => { e.currentTarget.style.display = 'none'; }}
+                                                alt=""
+                                            />
+                                            <span className="pick-text">
+                                                <span className="pick-company">{job.company}</span>
+                                                <span className="pick-role">{job.role}</span>
+                                                <span className="pick-meta">
+                                                    {trimLocations(job.location)}
+                                                    {reasons.slice(0, 2).map(reason => (
+                                                        <span className="pick-reason" key={reason}>{reason}</span>
+                                                    ))}
+                                                </span>
+                                            </span>
+                                        </Link>
+                                        <div className="pick-actions">
+                                            <button
+                                                type="button"
+                                                className={`pick-save${tracked ? ' saved' : ''}`}
+                                                onClick={() => toggleSave(job)}
+                                                title={tracked ? 'Remove from tracker' : 'Save to tracker'}
+                                            >
+                                                <BookmarkSimple size={14} weight={tracked ? 'fill' : 'regular'} />
+                                                {tracked ? 'Saved' : 'Save'}
+                                            </button>
+                                            <a
+                                                href={job.link}
+                                                target="_blank"
+                                                rel="noopener noreferrer"
+                                                className="pick-apply"
+                                                onClick={() => captureEvent('job_apply_clicked', { surface: 'home_foryou' })}
+                                            >
+                                                Apply <ArrowUpRight size={13} weight="bold" />
+                                            </a>
+                                        </div>
+                                    </div>
+                                );
+                            })}
+                        </div>
                     )}
                 </section>
 
-                {/* Recent Activity Card */}
-                <section className="feature home-card">
+                {/* Active Pipeline */}
+                <section className="feature home-card home-pipeline-card">
+                    <div className="home-card-header">
+                        <Text className="home-card-title" fw={700}>Active pipeline</Text>
+                        <Link to="/tracker?view=list" className="home-card-link">Open tracker →</Link>
+                    </div>
+
+                    {pipeline.length === 0 ? (
+                        <p className="home-empty">
+                            No active applications yet.<br />
+                            Save a role or mark one Applied to track progress here.
+                        </p>
+                    ) : (
+                        <div className="pipeline-list">
+                            {pipeline.map(({ job, item }) => {
+                                const stale = getStaleInfo(job);
+                                const upcoming = item?.kind === 'upcoming';
+                                const appliedDate = formatShortDate(getAppliedDate(job));
+                                const followUpDays = stale?.days ?? 0;
+                                return (
+                                    <div className="pipeline-row" key={job.id}>
+                                        <div className="pipeline-main">
+                                            <div className="pipeline-title-line">
+                                                <CompanyFavicon company={job.company} />
+                                                <span className="pipeline-company">{job.company}</span>
+                                                <span
+                                                    className="pipeline-status"
+                                                    style={{ color: statusColor(job.status), background: `${statusColor(job.status)}1f` }}
+                                                >
+                                                    {statusLabel(job.status)}
+                                                </span>
+                                            </div>
+                                            <div className="pipeline-role">{job.role}</div>
+                                            {(upcoming || stale || job.nextStep || job.nextStepDate || appliedDate) && (
+                                                <div className="pipeline-meta">
+                                                    {upcoming ? (
+                                                        <span className="pipeline-due">
+                                                            {job.nextStep || 'Next step'} · {formatShortDate(item?.dueDate)}
+                                                        </span>
+                                                    ) : stale ? (
+                                                        <span className={stale.ghosted ? 'pipeline-overdue hot' : 'pipeline-overdue'}>
+                                                            Applied {followUpDays}d ago
+                                                        </span>
+                                                    ) : job.nextStep || job.nextStepDate ? (
+                                                        <span>{job.nextStep}{job.nextStepDate ? ` · ${formatShortDate(job.nextStepDate)}` : ''}</span>
+                                                    ) : (
+                                                        <span>Applied {appliedDate}</span>
+                                                    )}
+                                                </div>
+                                            )}
+                                        </div>
+                                        <div className="pipeline-actions">
+                                            {upcoming ? (
+                                                <button
+                                                    type="button"
+                                                    className="pipeline-btn"
+                                                    onClick={() => editJob(job.id, { nextStepDate: '' })}
+                                                >
+                                                    Done
+                                                </button>
+                                            ) : job.status === 'Offer' ? (
+                                                <Link to="/tracker?view=list" className="pipeline-btn pipeline-btn-primary">
+                                                    Review offer
+                                                </Link>
+                                            ) : (
+                                                <>
+                                                    <button
+                                                        type="button"
+                                                        className="pipeline-btn pipeline-btn-primary"
+                                                        onClick={() => {
+                                                            const due = isoDate(addDays(new Date(), 7));
+                                                            editJob(job.id, { nextStep: 'Follow up', nextStepDate: due });
+                                                            captureEvent('home_follow_up_scheduled');
+                                                        }}
+                                                    >
+                                                        Follow up
+                                                    </button>
+                                                    {job.status === 'Applied' && stale?.followUp && (
+                                                        <button
+                                                            type="button"
+                                                            className="pipeline-btn pipeline-btn-ghost"
+                                                            onClick={() => {
+                                                                updateJobStatus(job.id, 'Ghosted');
+                                                                captureEvent('home_mark_ghosted');
+                                                            }}
+                                                        >
+                                                            Mark ghosted
+                                                        </button>
+                                                    )}
+                                                </>
+                                            )}
+                                        </div>
+                                    </div>
+                                );
+                            })}
+                        </div>
+                    )}
+                </section>
+            </div>
+
+            {recentActivity.length > 0 && (
+                <section className="feature home-card home-activity-compact">
                     <div className="home-card-header">
                         <Text className="home-card-title" fw={700}>Recent Activity</Text>
                         <Link to="/tracker" className="home-card-link">Open tracker →</Link>
                     </div>
-
-                    {recentActivity.length === 0 ? (
-                        <p className="home-empty">No activity yet.<br />Start tracking applications to see updates here!</p>
-                    ) : (
-                        <div className="activity-list-container">
-                            {recentActivity.map(event => (
-                                <div key={event.id} className="activity-row">
-                                    <div className="activity-row-content">
-                                        <p className="activity-text">
-                                            {activityDescription(event)}
-                                        </p>
-                                        <p className="activity-time">{formatTimeAgo(event.timestamp)}</p>
-                                    </div>
-                                </div>
-                            ))}
-                            {recentActivity.length < 6 && (
-                                <div className="activity-caught-up">
-                                    <p>You're all caught up!</p>
-                                </div>
-                            )}
-                        </div>
-                    )}
+                    <div className="activity-compact-list">
+                        {recentActivity.map(event => (
+                            <div key={event.id} className="activity-compact-row">
+                                <span className="activity-text">{activityDescription(event)}</span>
+                                <span className="activity-time">{formatTimeAgo(event.timestamp)}</span>
+                            </div>
+                        ))}
+                    </div>
                 </section>
-
-            </div>
+            )}
 
             {/* ── Footer ── */}
             <footer className="home-footer">

@@ -163,7 +163,7 @@ paths:
                       description: URL of the posting.
                     status:
                       type: string
-                      enum: [Saved, Applied, Interview, Offer, Rejected]
+                      enum: [Saved, Applied, OA, Interview, Offer, Rejected, Ghosted, Withdrawn]
                       description: Required for update_status.
                     notes:
                       type: string
@@ -234,7 +234,7 @@ components:
           type: [string, "null"]
         status:
           type: string
-          enum: [Saved, Applied, Interview, Offer, Rejected]
+          enum: [Saved, Applied, OA, Interview, Offer, Rejected, Ghosted, Withdrawn]
         date_added:
           type: [string, "null"]
         date_applied:
