@@ -209,10 +209,13 @@
   font-size: 13px;
 }
 
-/* Other listings popovers: never taller or wider than the viewport. */
+/* Other listings popovers: never taller or wider than the viewport. svh keeps
+   the height fixed while the phone browser bar or keyboard moves, so the
+   element does not resize on scroll. */
 .jobs-popover {
   max-width: calc(100vw - 16px);
-  max-height: min(60dvh, 420px);
+  max-height: min(60vh, 420px);
+  max-height: min(60svh, 420px);
   overflow-y: auto;
   overscroll-behavior: contain;
 }
@@ -222,9 +225,11 @@
 .filters-popover {
   width: min(340px, calc(100vw - 16px));
   max-width: calc(100vw - 16px);
-  max-height: min(70dvh, 560px);
+  max-height: min(70vh, 560px);
+  max-height: min(70svh, 560px);
   overflow-y: auto;
   overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
   padding: 12px;
 }
 
@@ -785,8 +790,16 @@
     min-height: 44px;
   }
 
-  /* On phones the filters open as a compact bottom sheet, so they can never
-     be pushed off the top or side of the screen. */
+  /* On phones the filters open as a plain fixed bottom sheet, so they can never
+     be pushed off the top or side of the screen and do not need a Floating UI
+     popover. svh keeps the sheet height stable when the keyboard opens. */
+  .filters-sheet-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 300;
+    background: rgba(0, 0, 0, 0.35);
+  }
+
   .filters-popover {
     position: fixed !important;
     left: 8px !important;
@@ -795,10 +808,15 @@
     bottom: max(8px, env(safe-area-inset-bottom)) !important;
     width: auto !important;
     max-width: none !important;
-    max-height: min(76dvh, 640px) !important;
+    max-height: min(76vh, 640px) !important;
+    max-height: min(76svh, 640px) !important;
+    z-index: 301;
+    background: var(--mantine-color-body, #fff);
+    color: var(--text-dark);
     padding: 0 14px 14px;
     border-radius: 14px;
     transform: none !important;
+    box-shadow: 0 10px 40px rgba(0, 0, 0, 0.25);
   }
 
   .filters-popover .mantine-Popover-arrow { display: none; }
