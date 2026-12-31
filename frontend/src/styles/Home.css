@@ -566,8 +566,10 @@ button.home-footer-link:hover {
 }
 
 .digest-option:hover:not(:disabled) { background: var(--hover-bg); color: var(--text-dark); box-shadow: none; transform: none; }
-.digest-option.active { background: var(--primary-green-light); color: var(--primary-green); }
+.digest-option.active { background: var(--primary-green-light); color: var(--accent-color); }
 .digest-option:disabled { opacity: 0.55; cursor: not-allowed; }
+.digest-option:disabled:hover { background: transparent; color: var(--text-muted); box-shadow: none; transform: none; }
+.digest-option.active:disabled:hover { background: var(--primary-green-light); color: var(--accent-color); }
 
 .digest-setup-link {
     background: none;
@@ -606,7 +608,7 @@ button.home-footer-link:hover {
     border: 1px solid var(--primary-green);
     border-radius: 6px;
     background: var(--primary-green-light);
-    color: var(--primary-green);
+    color: var(--accent-color);
     font-size: 12px;
     font-weight: 700;
     box-shadow: none;
@@ -719,7 +721,7 @@ button.home-footer-link:hover {
 }
 
 .pick-save:hover { background: var(--hover-bg); color: var(--text-dark); box-shadow: none; transform: none; }
-.pick-save.saved { color: var(--primary-green); border-color: var(--primary-green); background: var(--primary-green-light); }
+.pick-save.saved { color: var(--accent-color); border-color: var(--primary-green); background: var(--primary-green-light); }
 
 .pick-apply {
     background: var(--button-color);
@@ -727,7 +729,7 @@ button.home-footer-link:hover {
     color: #fff;
 }
 
-.pick-apply:hover { background: var(--button-hover-color); box-shadow: none; transform: none; }
+.pick-apply:hover { background: var(--button-hover-color); color: #fff; box-shadow: none; transform: none; }
 
 .pipeline-row {
     display: flex;
@@ -813,7 +815,7 @@ button.home-footer-link:hover {
 }
 
 .pipeline-btn:hover { background: var(--hover-bg); color: var(--text-dark); box-shadow: none; transform: none; }
-.pipeline-btn-primary { color: var(--primary-green); border-color: var(--primary-green); background: var(--primary-green-light); }
+.pipeline-btn-primary { color: var(--accent-color); border-color: var(--primary-green); background: var(--primary-green-light); }
 .pipeline-btn-primary:hover { background: var(--primary-green); color: #fff; }
 .pipeline-btn-ghost:hover { color: #b91c1c; border-color: rgba(239, 68, 68, 0.4); }
 [data-theme="dark"] .pipeline-btn-ghost:hover { color: #ff8a80; }

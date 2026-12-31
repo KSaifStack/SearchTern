@@ -37,8 +37,12 @@
 
 .btn-delete:hover {
     background-color: #ffc9c9;
+    color: #b91c1c;
     box-shadow: none;
+    transform: none;
 }
+[data-theme="dark"] .btn-delete { background-color: rgba(224, 49, 49, 0.16); color: #ff8a80; }
+[data-theme="dark"] .btn-delete:hover { background-color: rgba(224, 49, 49, 0.26); color: #ff8a80; }
 
 .btn-cancel {
     background-color: #f8f9fa;
@@ -49,8 +53,12 @@
 
 .btn-cancel:hover {
     background-color: #f1f3f5;
+    color: #212529;
     box-shadow: none;
+    transform: none;
 }
+[data-theme="dark"] .btn-cancel { background-color: #2a2e35; color: #e8eaed; border-color: #3a3f48; }
+[data-theme="dark"] .btn-cancel:hover { background-color: #33373f; color: #e8eaed; }
 
 .btn-save {
     background-color: var(--accent-color);
@@ -103,6 +111,8 @@
 
 .modal-more-toggle:hover {
     border-color: var(--primary-green);
+    background: var(--hover-bg);
+    color: var(--text-dark);
     box-shadow: none;
     transform: none;
 }
