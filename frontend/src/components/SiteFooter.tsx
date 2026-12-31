@@ -15,6 +15,7 @@ function SiteFooter() {
                     {KOFI_URL && (
                         <a href={KOFI_URL} target="_blank" rel="noopener noreferrer">Support on Ko-fi</a>
                     )}
+                    <Link to="/api">Data API</Link>
                     <Link to="/privacy">Privacy Policy</Link>
                 </nav>
             </div>

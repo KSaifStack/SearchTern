@@ -24,6 +24,7 @@ const JobDetail = lazy(() => import("./pages/JobDetail"))
 const Tracker = lazy(() => import("./pages/Tracker"))
 const Auth = lazy(() => import("./pages/Auth"))
 const Privacy = lazy(() => import("./pages/Privacy"))
+const DataApi = lazy(() => import("./pages/DataApi"))
 const Settings = lazy(() => import("./pages/Settings"))
 
 const SITE_ORG = {
@@ -148,6 +149,19 @@ function App() {
                                     path="/auth"
                                     element={
                                         <main className="auth-wrapper"><Auth /></main>
+                                    }
+                                />
+                                <Route
+                                    path="/api"
+                                    element={
+                                        <>
+                                            <RouteMeta meta={{
+                                                title: "SearchTern · Data API",
+                                                description: "Structured, hourly-refreshed internship and new-grad job listings via API. Request commercial early access.",
+                                                path: "/api",
+                                            }} />
+                                            <main className="standard-layout"><DataApi /></main>
+                                        </>
                                     }
                                 />
                                 <Route

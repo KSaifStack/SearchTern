@@ -33,9 +33,13 @@ function isRemote(location: string): boolean {
 
 async function jobMeta(id: string) {
     const res = await fetch(`${API}/jobs/${encodeURIComponent(id)}`);
-    // 410 = the listing existed and was pulled. Distinct from 404 so the page
-    // can answer the same way instead of looking like a bad URL.
-    if (!res.ok) return res.status === 410 ? { gone: true } : null;
+    // 410 = the listing existed and was pulled. 429 = upstream rate limit;
+    // never disguise it as a 404 or crawlers will drop live postings.
+    if (!res.ok) {
+        if (res.status === 410) return { gone: true as const };
+        if (res.status === 429) return { rateLimited: true as const };
+        return null;
+    }
     const data = await res.json();
     const j = data?.result;
     if (!j) return null;
@@ -83,6 +87,20 @@ export default async function handler(req: Request) {
     let html = await spa.text();
 
     const meta = id ? await jobMeta(id) : null;
+    if (meta && "rateLimited" in meta) {
+        return new Response(
+            "Too many requests. For reliable API or commercial bulk access, visit https://searchtern.net/api or email support@searchtern.net.\n" +
+            "请求过于频繁。如需稳定的 API 或商业批量数据访问，请访问 https://searchtern.net/api 或联系 support@searchtern.net。\n",
+            {
+                status: 429,
+                headers: {
+                    "content-type": "text/plain; charset=utf-8",
+                    "retry-after": "60",
+                    "x-data-api": `${SITE}/api`,
+                },
+            },
+        );
+    }
     const gone = !!meta && "gone" in meta;
     const live = !!meta && !gone;
 
@@ -108,6 +126,13 @@ export default async function handler(req: Request) {
         html = html.replace("</head>", `${headTags}\n</head>`);
     }
 
-    return new Response(html, { status, headers: { "content-type": "text/html; charset=utf-8" } });
+    const headers: Record<string, string> = {
+        "content-type": "text/html; charset=utf-8",
+        "x-data-api": `${SITE}/api`,
+    };
+    if (live) {
+        headers["cache-control"] = "public, max-age=300, s-maxage=900, stale-while-revalidate=3600";
+    }
+    return new Response(html, { status, headers });
 
 }

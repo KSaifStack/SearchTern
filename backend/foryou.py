@@ -104,7 +104,7 @@ _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 # Matches per email. The user picks a number in this range; the profile
 # stores it, and it is re-clamped here because the value comes from the browser.
 DAILY_MIN = 1
-DAILY_MAX = 5
+DAILY_MAX = 14
 DAILY_DEFAULT = 5
 # Never put three roles from the same company in one email when other
 # companies are available. A second role is allowed only to fill leftover slots.

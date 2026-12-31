@@ -4,7 +4,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
-from slowapi import Limiter, _rate_limit_exceeded_handler
+from slowapi import Limiter
 from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
 from apscheduler.schedulers.background import BackgroundScheduler
@@ -324,7 +324,28 @@ async def lifespan(app: FastAPI):
 limiter = Limiter(key_func=get_remote_address)
 app = FastAPI(lifespan=lifespan)
 app.state.limiter = limiter
-app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+
+_DATA_API_URL = "https://searchtern.net/api"
+
+
+def _rate_limit_handler(request: Request, exc: RateLimitExceeded) -> Response:
+    return JSONResponse(
+        status_code=429,
+        content={
+            "detail": (
+                f"Rate limit exceeded. Need reliable bulk or commercial API access? "
+                f"Visit {_DATA_API_URL} or email support@searchtern.net."
+            ),
+            "api_url": _DATA_API_URL,
+        },
+        headers={
+            "Retry-After": "60",
+            "X-Data-API": _DATA_API_URL,
+        },
+    )
+
+
+app.add_exception_handler(RateLimitExceeded, _rate_limit_handler)
 
 def _cors_origins():
     raw = os.environ.get("CORS_ORIGINS") or (
@@ -552,12 +573,13 @@ def update_base(request: Request, verified=Depends(verify_key)):
 # The body and ETag are precomputed per cache generation (dataset_payload):
 # serializing 79k rows per request made even a 304 cost ~250 ms of CPU.
 @app.get("/recent")
-@limiter.limit("30/minute")
+@limiter.limit("10/minute")
 def pull_recent(request: Request, response: Response):
     art = catalog_repo.repo().recent_artifact()
     headers = {
         "ETag": art["etag"],
         "Cache-Control": "public, max-age=300, must-revalidate",
+        "X-Data-API": _DATA_API_URL,
     }
     if request.headers.get("If-None-Match") == art["etag"]:
         return Response(status_code=304, headers=headers)
@@ -570,7 +592,7 @@ def pull_recent(request: Request, response: Response):
 # IndexedDB and revalidates with If-None-Match, so a repeat visit is one 304 and
 # no download. /recent stays in place for existing clients.
 @app.get("/dataset")
-@limiter.limit("60/minute")
+@limiter.limit("20/minute")
 def dataset(request: Request, response: Response, v: str = ""):
     # Served straight from the generation artifact: the same bytes the
     # publisher uploaded, with the ETag/version computed when it was built.
@@ -584,6 +606,7 @@ def dataset(request: Request, response: Response, v: str = ""):
         "X-Dataset-Version": art["version"],
         "X-Dataset-Count": str(art["count"]),
         "X-Catalog-Generation": art.get("generation") or "unknown",
+        "X-Data-API": _DATA_API_URL,
         "Vary": "Accept-Encoding",
     }
     # Two validators: the standard If-None-Match, and ?v=<version> because the
@@ -600,7 +623,7 @@ def dataset(request: Request, response: Response, v: str = ""):
 # deploy-time file, which froze it: after a day of scraping, a third of its URLs
 # were deleted jobs and half the live feed had no URL at all.
 @app.get("/sitemap.xml")
-@limiter.limit("10/minute")
+@limiter.limit("5/minute")
 def sitemap(request: Request, part: int = 0):
     # The published artifact, built from the same rows as every other artifact,
     # so the sitemap cannot list a job the dataset does not have. Over 50,000
@@ -723,13 +746,14 @@ def job_lookup(request: Request, company: str = "", role: str = "", location: st
 
 #Single internship by id — powers the public /jobs/<id> detail pages
 @app.get("/jobs/{job_id}")
-@limiter.limit("60/minute")
-def job_detail(request: Request, job_id: int):
+@limiter.limit("20/minute")
+def job_detail(request: Request, response: Response, job_id: int):
     # Ids are derived from the listing's content fingerprint, so a job that left
     # the feed is simply absent: there is no separate tombstone table to consult.
     job = catalog_repo.repo().job(job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Job not found.")
+    response.headers["X-Data-API"] = _DATA_API_URL
     return {"result": job}
 
 #Search location

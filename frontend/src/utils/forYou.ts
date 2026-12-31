@@ -31,7 +31,7 @@ export interface ForYouProfile {
   links: string[]
   workAuth: WorkAuth
   digestOptIn: boolean
-  /** How many matches each email lists, 1–5. */
+  /** How many matches each email lists, 1–14. */
   dailyCount: number
   /** Email cadence: once a week (weekly only for now). */
   digestCadence: DigestCadence
@@ -160,12 +160,13 @@ export const WORK_AUTH_OPTIONS: { value: WorkAuth; label: string; needsSponsor: 
 ]
 
 export const DAILY_COUNT_MIN = 1
-export const DAILY_COUNT_MAX = 5
+export const DAILY_COUNT_MAX = 14
+export const DAILY_COUNT_DEFAULT = 5
 
-/** Each email lists 1–5 matches; anything else falls back to 5. */
+/** Each email lists 1–14 matches; anything else falls back to 5. */
 export function clampDailyCount(v: unknown): number {
   const n = Math.round(Number(v))
-  if (!Number.isFinite(n)) return DAILY_COUNT_MAX
+  if (!Number.isFinite(n)) return DAILY_COUNT_DEFAULT
   return Math.min(DAILY_COUNT_MAX, Math.max(DAILY_COUNT_MIN, n))
 }
 
