@@ -14,6 +14,7 @@ import { supabase } from '../lib/supabase'
  */
 
 export type WorkAuth = 'citizen' | 'permanent_resident' | 'f1_opt' | 'h1b' | 'other_sponsor' | ''
+export type DigestCadence = '3days' | 'weekly'
 
 export interface ForYouProfile {
   college: string
@@ -32,6 +33,8 @@ export interface ForYouProfile {
   digestOptIn: boolean
   /** How many matches each email lists, 1–5. */
   dailyCount: number
+  /** Email cadence: every 3 days (existing default) or once a week. */
+  digestCadence: DigestCadence
   completedAt: string
 }
 
@@ -49,6 +52,7 @@ export const EMPTY_PROFILE: ForYouProfile = {
   workAuth: '',
   digestOptIn: false,
   dailyCount: 5,
+  digestCadence: '3days',
   completedAt: '',
 }
 
@@ -238,6 +242,7 @@ function sanitize(raw: unknown): ForYouProfile | null {
     workAuth: WORK_AUTH_OPTIONS.some(o => o.value === auth) ? auth : '',
     digestOptIn: r.digestOptIn === true,
     dailyCount: clampDailyCount(r.dailyCount),
+    digestCadence: r.digestCadence === 'weekly' ? 'weekly' : '3days',
     completedAt,
   }
 }
@@ -432,5 +437,6 @@ export function digestPayload(p: ForYouProfile) {
     remoteOk: p.remoteOk,
     workAuth: p.workAuth,
     dailyCount: p.dailyCount,
+    cadence: p.digestCadence,
   }
 }
