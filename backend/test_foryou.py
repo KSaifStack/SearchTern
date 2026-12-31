@@ -10,7 +10,7 @@ import unittest
 from contextlib import nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).parent))
 os.environ.setdefault("API_KEY", "test-only")
@@ -579,6 +579,48 @@ class SmtpTests(unittest.TestCase):
         self.assertEqual(sink["port"], 587)
         self.assertTrue(sink["tls"])
         self.assertEqual(sink["login"], ("apikey", "super-secret-value"))
+
+    def test_resend_host_uses_https_api_instead_of_smtp(self):
+        resp = MagicMock(status_code=200, text='{"id": "ok"}')
+        env = {
+            "SMTP_HOST": "smtp.resend.com",
+            "SMTP_PORT": 465,
+            "SMTP_USER": "resend",
+            "SMTP_PASSWORD": "re_test_key",
+            "DIGEST_FROM": "SearchTern <matches@searchtern.net>",
+            "REPLY_TO": "support@searchtern.net",
+        }
+        with patch.multiple(foryou, **env), patch.object(
+            foryou.requests, "post", return_value=resp
+        ) as post:
+            foryou._send("a@example.com", "Subject", "text", "<p>html</p>", "https://unsub")
+        post.assert_called_once()
+        args, kwargs = post.call_args
+        self.assertEqual(args[0], "https://api.resend.com/emails")
+        self.assertEqual(kwargs["headers"]["Authorization"], "Bearer re_test_key")
+        payload = kwargs["json"]
+        self.assertEqual(payload["from"], "SearchTern <matches@searchtern.net>")
+        self.assertEqual(payload["to"], ["a@example.com"])
+        self.assertEqual(payload["reply_to"], "support@searchtern.net")
+        self.assertEqual(payload["subject"], "Subject")
+        self.assertEqual(payload["headers"]["List-Unsubscribe"], "<https://unsub>")
+        self.assertEqual(payload["headers"]["List-Unsubscribe-Post"], "List-Unsubscribe=One-Click")
+
+    def test_resend_api_error_marks_send_failed(self):
+        resp = MagicMock(status_code=422, text='{"message": "invalid"}')
+        env = {
+            "SMTP_HOST": "smtp.resend.com",
+            "SMTP_PORT": 465,
+            "SMTP_USER": "resend",
+            "SMTP_PASSWORD": "re_test_key",
+            "DIGEST_FROM": "SearchTern <matches@searchtern.net>",
+            "REPLY_TO": "support@searchtern.net",
+        }
+        with patch.multiple(foryou, **env), patch.object(
+            foryou.requests, "post", return_value=resp
+        ):
+            with self.assertRaises(RuntimeError):
+                foryou._send("a@example.com", "Subject", "text", "<p>html</p>", "https://unsub")
 
     def test_port_465_uses_implicit_tls(self):
         sink = {}
