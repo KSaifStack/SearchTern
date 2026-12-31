@@ -664,7 +664,9 @@ class SmtpTests(unittest.TestCase):
 
 class PreferenceTests(unittest.TestCase):
     def test_daily_count_is_clamped(self):
+        self.assertEqual(foryou.DAILY_MAX, 14)
         self.assertEqual(foryou.sanitize_prefs({"dailyCount": 99})["dailyCount"], foryou.DAILY_MAX)
+        self.assertEqual(foryou.sanitize_prefs({"dailyCount": 14})["dailyCount"], 14)
         self.assertEqual(foryou.sanitize_prefs({"dailyCount": 0})["dailyCount"], foryou.DAILY_MIN)
         self.assertEqual(foryou.sanitize_prefs({"dailyCount": "junk"})["dailyCount"], foryou.DAILY_DEFAULT)
 

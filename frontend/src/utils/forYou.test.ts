@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
+  clampDailyCount,
+  DAILY_COUNT_DEFAULT,
+  DAILY_COUNT_MAX,
   EMPTY_PROFILE,
   localProfileUsable,
   normalizeProfileForSave,
@@ -141,5 +144,13 @@ describe('For You consent and onboarding logic', () => {
     expect(shouldSyncDigest(null, profile({ digestOptIn: true }))).toBe(true)
     expect(shouldSyncDigest(profile({ digestOptIn: true }), profile({ digestOptIn: false }))).toBe(true)
     expect(shouldSyncDigest(profile({ digestOptIn: true }), profile({ digestOptIn: true }))).toBe(true)
+  })
+
+  it('clamps matches per email between 1 and 14 with default 5', () => {
+    expect(DAILY_COUNT_MAX).toBe(14)
+    expect(clampDailyCount(14)).toBe(14)
+    expect(clampDailyCount(99)).toBe(14)
+    expect(clampDailyCount(0)).toBe(1)
+    expect(clampDailyCount('junk')).toBe(DAILY_COUNT_DEFAULT)
   })
 })

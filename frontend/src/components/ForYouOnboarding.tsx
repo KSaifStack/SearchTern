@@ -160,7 +160,7 @@ export default function ForYouOnboarding({ initial, defaultEmail, onClose, onSav
               mt="md"
               w={150}
               label="Matches per email"
-              description="1 to 5, best first."
+              description="1 to 14, best first."
               min={DAILY_COUNT_MIN}
               max={DAILY_COUNT_MAX}
               allowDecimal={false}

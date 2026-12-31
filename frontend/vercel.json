@@ -17,6 +17,7 @@
     { "source": "/jobs", "destination": "/index.html" },
     { "source": "/jobs/:id", "destination": "/api/og?id=:id" },
     { "source": "/for-you", "destination": "/index.html" },
+    { "source": "/api", "destination": "/index.html" },
     { "source": "/tracker", "destination": "/index.html" },
     { "source": "/resume", "destination": "/index.html" },
     { "source": "/auth", "destination": "/index.html" },
