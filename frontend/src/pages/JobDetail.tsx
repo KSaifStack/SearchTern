@@ -15,6 +15,7 @@ import { parseLocation } from "../utils/locationFilter"
 import { countryCodeForName } from "../utils/countries"
 import { jobTypeLabel, jsonLdEmploymentType } from "../utils/jobTypes"
 import { formatJobDescription } from "../utils/jobDescription"
+import { isLikelyJobScraper } from "../utils/botCheck"
 import "../styles/Home.css"
 
 const STALE_DAYS = 21
@@ -62,13 +63,15 @@ function JobDetail() {
     const [listingCount, setListingCount] = useState<number | null>(null)
     const [siblings, setSiblings] = useState<Job[]>([])
     const [meta, setMeta] = useState<CompanyMatch | null>(null)
+    const blockedScraper = useMemo(() => !user && isLikelyJobScraper(`/jobs/${id ?? ""}`), [user, id])
 
     useEffect(() => {
+        if (blockedScraper) return
         let mounted = true
         getLocalResumes().then(r => { if (mounted) setHasResume(r.length > 0) })
         pullCount().then(c => { if (mounted) setListingCount(c) })
         return () => { mounted = false }
-    }, [])
+    }, [blockedScraper])
 
     const copyResume = async () => {
         try {
@@ -110,6 +113,9 @@ function JobDetail() {
     }
 
     useEffect(() => {
+        if (blockedScraper) {
+            return
+        }
         const token = ++fetchToken.current
         // Deferred: clearing synchronously in the effect body cascades a render.
         const clear = window.setTimeout(() => {
@@ -130,7 +136,7 @@ function JobDetail() {
             setLoading(false)
         })
         return () => window.clearTimeout(clear)
-    }, [id])
+    }, [id, blockedScraper])
 
     const saveToTracker = (job: Job) => {
         const loc = job.location ?? ''
@@ -185,6 +191,21 @@ function JobDetail() {
         description: "Browse active software engineering listings and new-grad roles tracked by SearchTern.",
         path: `/jobs/${id}`,
     })
+
+    if (blockedScraper) {
+        return (
+            <section className="feature" style={{ textAlign: 'center', padding: '60px 30px' }}>
+                <Text fw={800} size="xl" mb={8}>Automated Access Detected</Text>
+                <Text c="dimmed" size="sm" mb={16}>
+                    Need reliable, structured JSON access to SearchTern job listings?
+                </Text>
+                <Text c="dimmed" size="sm" mb={24}>
+                    如需稳定、合法的 JSON API 批量数据访问，请查看我们的 Data API 方案。
+                </Text>
+                <Link to="/api" className="home-card-link">View Data API plans →</Link>
+            </section>
+        )
+    }
 
     if (loading) {
         return <section className="feature"><p className="home-empty">Loading...</p></section>

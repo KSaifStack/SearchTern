@@ -13,6 +13,7 @@ from dotenv import load_dotenv
 import threading
 import hmac
 import hashlib
+import ipaddress
 import time
 import sys
 import logging
@@ -41,6 +42,15 @@ API_KEY = os.environ.get("API_KEY")
 if not API_KEY:
     raise RuntimeError("API_KEY not set in environment")
 DIGEST_TRIGGER_SECRET = os.environ.get("DIGEST_TRIGGER_SECRET") or ""
+OG_PROXY_SECRET = (os.environ.get("OG_PROXY_SECRET") or "").strip()
+# Server-only keys for licensed paid API subscribers (never shipped in Vite).
+DATA_API_KEYS = frozenset(k.strip() for k in (os.environ.get("DATA_API_KEY") or "").split(",") if k.strip())
+REQUIRE_DATA_TOKEN = (os.environ.get("REQUIRE_DATA_TOKEN") or "0").strip() == "1"
+_DATA_TOKEN_TTL_SECONDS = 900
+_DATA_TOKEN_SECRET = (
+    (os.environ.get("DATA_TOKEN_SECRET") or "").strip().encode()
+    or hmac.new(API_KEY.encode(), b"searchtern-data-token-v1", hashlib.sha256).digest()
+)
 
 # Optional — lets agents READ the user's tracker via Supabase (tracked_jobs table).
 SUPABASE_URL = os.environ.get("SUPABASE_URL")
@@ -318,14 +328,152 @@ async def lifespan(app: FastAPI):
         refresher.join(timeout=2)
         scheduler.shutdown()
 
+def _client_ip(request: Request) -> str:
+    """Resolve the caller's IP behind Cloudflare + Railway so rate limits isolate each client."""
+    cf_ip = (request.headers.get("CF-Connecting-IP") or "").strip()
+    if cf_ip:
+        try:
+            return str(ipaddress.ip_address(cf_ip))
+        except ValueError:
+            pass
+    xff = (request.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
+    if xff:
+        try:
+            return str(ipaddress.ip_address(xff))
+        except ValueError:
+            pass
+    return get_remote_address(request)
+
+
 # This connects the backend to the frontend using FastAPI
 # http://localhost:8000/ by default
 # to run/test the server run uvicorn backend.api:app --reload
-limiter = Limiter(key_func=get_remote_address)
+limiter = Limiter(key_func=_client_ip)
 app = FastAPI(lifespan=lifespan)
 app.state.limiter = limiter
 
 _DATA_API_URL = "https://searchtern.net/api"
+_SCRAPER_UA_RE = re.compile(
+    r"(headlesschrome|phantomjs|playwright|puppeteer|selenium|scrapy|"
+    r"python-requests|python-urllib|curl/|wget/|go-http-client|httpx|aiohttp)",
+    re.IGNORECASE,
+)
+
+
+def _scraper_forbidden(reason: str) -> HTTPException:
+    return HTTPException(
+        status_code=403,
+        detail=(
+            f"{reason} For reliable, licensed JSON API access, visit {_DATA_API_URL} "
+            "or email support@searchtern.net. "
+            f"如需稳定的商业 API 数据访问，请访问 {_DATA_API_URL}。"
+        ),
+        headers={
+            "X-Data-API": _DATA_API_URL,
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+def _is_valid_data_api_key(value: str) -> bool:
+    return bool(value and DATA_API_KEYS) and any(
+        hmac.compare_digest(value.encode(), k.encode()) for k in DATA_API_KEYS
+    )
+
+
+def _is_valid_og_secret(value: str) -> bool:
+    return bool(OG_PROXY_SECRET and value) and hmac.compare_digest(value.encode(), OG_PROXY_SECRET.encode())
+
+
+def _ua_fingerprint(request: Request) -> str:
+    ua = (request.headers.get("user-agent") or "").strip()
+    return hashlib.sha256(ua.encode("utf-8", "ignore")).hexdigest()[:16]
+
+
+def _issue_data_token(request: Request) -> str:
+    exp = int(time.time()) + _DATA_TOKEN_TTL_SECONDS
+    payload = f"{exp}|{_client_ip(request)}|{_ua_fingerprint(request)}"
+    sig = hmac.new(_DATA_TOKEN_SECRET, payload.encode(), hashlib.sha256).hexdigest()[:32]
+    return base64.urlsafe_b64encode(f"{payload}|{sig}".encode()).decode().rstrip("=")
+
+
+def _verify_data_token(request: Request, token: str) -> bool:
+    if not token:
+        return False
+    try:
+        padded = token + "=" * (-len(token) % 4)
+        raw = base64.urlsafe_b64decode(padded.encode()).decode()
+        exp_s, ip, uafp, sig = raw.split("|", 3)
+        exp = int(exp_s)
+    except Exception:
+        return False
+    if exp < int(time.time()):
+        return False
+    if ip != _client_ip(request) or not hmac.compare_digest(uafp, _ua_fingerprint(request)):
+        return False
+    payload = f"{exp_s}|{ip}|{uafp}"
+    expected = hmac.new(_DATA_TOKEN_SECRET, payload.encode(), hashlib.sha256).hexdigest()[:32]
+    return hmac.compare_digest(sig, expected)
+
+
+def _has_allowed_browser_origin(request: Request) -> bool:
+    allowed = {o.rstrip("/").lower() for o in _cors_origins()}
+    origin = (request.headers.get("origin") or "").strip().rstrip("/").lower()
+    if origin and origin in allowed:
+        return True
+    referer = (request.headers.get("referer") or "").strip().lower()
+    if referer and any(referer.startswith(f"{a}/") or referer == a for a in allowed):
+        return True
+    sfs = (request.headers.get("sec-fetch-site") or "").strip().lower()
+    return sfs in ("same-site", "same-origin")
+
+
+def _guard_public_data(request: Request, *, allow_og_proxy: bool = False) -> None:
+    """Block direct automated scraping on public data routes while keeping SPA, SEO OG, and /agent/* working.
+
+    Never accepts the public Vite bundle API_KEY — only server-only DATA_API_KEY
+    values bypass these checks, so extracting VITE_API_KEY from JS gives no bulk access.
+    """
+    if _is_valid_data_api_key((request.headers.get("x-api-key") or "").strip()):
+        return
+    if allow_og_proxy and _is_valid_og_secret((request.headers.get("x-og-secret") or "").strip()):
+        return
+    ua = (request.headers.get("user-agent") or "").strip()
+    if allow_og_proxy and not OG_PROXY_SECRET and ua.startswith("Vercel Edge"):
+        return
+    accept_lang = (request.headers.get("accept-language") or "").lower()
+    if ua and _SCRAPER_UA_RE.search(ua):
+        raise _scraper_forbidden("Automated access is not permitted.")
+    browser_origin = _has_allowed_browser_origin(request)
+    # Real zh-CN visitors come from the site's own origin; direct zh-CN calls are the scraper.
+    if "zh-cn" in accept_lang and not browser_origin:
+        raise _scraper_forbidden("Automated access is not permitted.")
+    if not browser_origin:
+        raise _scraper_forbidden("Direct API access requires a SearchTern session or API key.")
+    supplied_token = (request.headers.get("x-data-token") or "").strip()
+    if supplied_token:
+        if not _verify_data_token(request, supplied_token):
+            raise _scraper_forbidden("Invalid or expired data session token.")
+    elif REQUIRE_DATA_TOKEN:
+        raise _scraper_forbidden("A short-lived data session token is required.")
+
+
+@app.get("/data-token")
+@limiter.limit("30/minute")
+def issue_data_token(request: Request, response: Response):
+    """Issue a short-lived HMAC token bound to caller IP + User-Agent for SPA data requests."""
+    accept_lang = (request.headers.get("accept-language") or "").lower()
+    ua = (request.headers.get("user-agent") or "").strip()
+    browser_origin = _has_allowed_browser_origin(request)
+    if (
+        ("zh-cn" in accept_lang and not browser_origin)
+        or (ua and _SCRAPER_UA_RE.search(ua))
+        or not browser_origin
+    ):
+        raise _scraper_forbidden("Direct API access requires a SearchTern session or API key.")
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["X-Data-API"] = _DATA_API_URL
+    return {"token": _issue_data_token(request), "expires_in": _DATA_TOKEN_TTL_SECONDS}
 
 
 def _rate_limit_handler(request: Request, exc: RateLimitExceeded) -> Response:
@@ -573,8 +721,9 @@ def update_base(request: Request, verified=Depends(verify_key)):
 # The body and ETag are precomputed per cache generation (dataset_payload):
 # serializing 79k rows per request made even a 304 cost ~250 ms of CPU.
 @app.get("/recent")
-@limiter.limit("10/minute")
+@limiter.limit("5/minute")
 def pull_recent(request: Request, response: Response):
+    _guard_public_data(request)
     art = catalog_repo.repo().recent_artifact()
     headers = {
         "ETag": art["etag"],
@@ -592,8 +741,9 @@ def pull_recent(request: Request, response: Response):
 # IndexedDB and revalidates with If-None-Match, so a repeat visit is one 304 and
 # no download. /recent stays in place for existing clients.
 @app.get("/dataset")
-@limiter.limit("20/minute")
+@limiter.limit("10/minute")
 def dataset(request: Request, response: Response, v: str = ""):
+    _guard_public_data(request)
     # Served straight from the generation artifact: the same bytes the
     # publisher uploaded, with the ETag/version computed when it was built.
     art = catalog_repo.repo().dataset()
@@ -735,19 +885,22 @@ def users_count(request: Request, authorization: str = Header(None)):
 #Resolve a job's current numeric id from its content fingerprint. Tracked jobs
 #store fingerprints (stable across rescrapes) but detail links need the live id.
 @app.get("/jobs/lookup")
-@limiter.limit("60/minute")
-def job_lookup(request: Request, company: str = "", role: str = "", location: str = ""):
+@limiter.limit("30/minute")
+def job_lookup(request: Request, response: Response, company: str = "", role: str = "", location: str = ""):
+    _guard_public_data(request)
     if not (company or role or location):
         raise HTTPException(status_code=400, detail="company, role, or location required.")
     job = catalog_repo.repo().lookup(company, role, location)
     if job:
+        response.headers["X-Data-API"] = _DATA_API_URL
         return {"result": {"id": job.get("id")}}
     raise HTTPException(status_code=404, detail="Job not found.")
 
 #Single internship by id — powers the public /jobs/<id> detail pages
 @app.get("/jobs/{job_id}")
-@limiter.limit("20/minute")
+@limiter.limit("15/minute")
 def job_detail(request: Request, response: Response, job_id: int):
+    _guard_public_data(request, allow_og_proxy=True)
     # Ids are derived from the listing's content fingerprint, so a job that left
     # the feed is simply absent: there is no separate tombstone table to consult.
     job = catalog_repo.repo().job(job_id)
@@ -759,19 +912,25 @@ def job_detail(request: Request, response: Response, job_id: int):
 #Search location
 @app.get("/location")
 @limiter.limit("10/minute")
-def location_base(request: Request, searchterm: str):
+def location_base(request: Request, response: Response, searchterm: str):
+    _guard_public_data(request)
+    response.headers["X-Data-API"] = _DATA_API_URL
     return {"result": catalog_repo.repo().by_location(searchterm)}
 
 #Search internships
 @app.get("/keywords")
 @limiter.limit("10/minute")
-def keyword_base(request: Request, searchterm: str):
+def keyword_base(request: Request, response: Response, searchterm: str):
+    _guard_public_data(request)
+    response.headers["X-Data-API"] = _DATA_API_URL
     return {"result": catalog_repo.repo().by_keywords(searchterm)}
 
 #All open roles at a given company
 @app.get("/company")
 @limiter.limit("10/minute")
-def company_base(request: Request, name: str):
+def company_base(request: Request, response: Response, name: str):
+    _guard_public_data(request)
+    response.headers["X-Data-API"] = _DATA_API_URL
     return {"result": catalog_repo.repo().by_company(name)}
 
 

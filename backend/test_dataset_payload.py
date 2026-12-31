@@ -72,9 +72,12 @@ class DatasetEndpointTests(unittest.TestCase):
         from fastapi.testclient import TestClient
 
         self.api = api
-        self.client = TestClient(api.app)
+        self._limiter_enabled = api.limiter.enabled
+        api.limiter.enabled = False
+        self.client = TestClient(api.app, headers={"Origin": "https://searchtern.net"})
 
     def tearDown(self):
+        self.api.limiter.enabled = self._limiter_enabled
         self.client.close()
         catalog_repo.reset()
 

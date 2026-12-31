@@ -200,7 +200,7 @@ class EmptyInstanceTests(unittest.TestCase):
         self.assertFalse(health.json()["catalog_loaded"])
 
     def test_catalog_endpoints_are_503_not_empty(self):
-        client = TestClient(api.app, raise_server_exceptions=False)
+        client = TestClient(api.app, raise_server_exceptions=False, headers={"Origin": "https://searchtern.net"})
         for path in ("/count", "/recent", "/dataset", "/sitemap.xml"):
             with self.subTest(path=path):
                 self.assertEqual(client.get(path).status_code, 503)
@@ -272,7 +272,7 @@ class OutageTests(unittest.TestCase):
         client = TestClient(api.app, raise_server_exceptions=False)
         self.assertEqual(client.get("/count").status_code, 200)
         self.assertEqual(client.get("/count").json()["result"], 2)
-        self.assertEqual(client.get("/recent").status_code, 200)
+        self.assertEqual(client.get("/recent", headers={"Origin": "https://searchtern.net"}).status_code, 200)
 
         health = client.get("/health")
         self.assertEqual(health.status_code, 200)
@@ -295,7 +295,7 @@ class OutageTests(unittest.TestCase):
     def test_count_and_dataset_describe_the_same_generation(self):
         client = TestClient(api.app)
         count = client.get("/count")
-        dataset = client.get("/dataset")
+        dataset = client.get("/dataset", headers={"Origin": "https://searchtern.net"})
         self.assertEqual(count.status_code, 200)
         self.assertEqual(dataset.status_code, 200)
         self.assertEqual(count.json()["result"], dataset.json()["count"])

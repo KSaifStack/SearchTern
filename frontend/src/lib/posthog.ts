@@ -1,4 +1,5 @@
 import type { PostHog } from "posthog-js";
+import { isLikelyJobScraper } from "../utils/botCheck";
 
 const token = import.meta.env.VITE_POSTHOG_PROJECT_TOKEN;
 const host = import.meta.env.VITE_POSTHOG_HOST || "https://us.i.posthog.com";
@@ -8,7 +9,7 @@ let started = false;
 const queued: Array<(ph: PostHog) => void> = [];
 
 export function initPostHog() {
-  if (!token || started) return;
+  if (!token || started || isLikelyJobScraper()) return;
   started = true;
   void import("posthog-js").then(({ default: posthog }) => {
     posthog.init(token, {
