@@ -122,10 +122,13 @@ class MemoryFixTests(unittest.TestCase):
         import catalog_repo
 
         catalog_fixtures.install([catalog_fixtures.job(123, company="Example", visa_sponsor=True)])
+        was_enabled = api.limiter.enabled
+        api.limiter.enabled = False
         try:
             client = TestClient(api.app, raise_server_exceptions=False)
-            response = client.get("/recent")
+            response = client.get("/recent", headers={"Origin": "https://searchtern.net"})
         finally:
+            api.limiter.enabled = was_enabled
             catalog_repo.reset()
 
         self.assertEqual(response.status_code, 200)
@@ -315,8 +318,8 @@ class JobDetailTests(unittest.TestCase):
         catalog_fixtures.install([catalog_fixtures.job(12345, company="Example")])
         try:
             client = TestClient(api.app, raise_server_exceptions=False)
-            self.assertEqual(client.get("/jobs/999999").status_code, 404)
-            self.assertEqual(client.get("/jobs/12345").json()["result"]["id"], 12345)
+            self.assertEqual(client.get("/jobs/999999", headers={"Origin": "https://searchtern.net"}).status_code, 404)
+            self.assertEqual(client.get("/jobs/12345", headers={"Origin": "https://searchtern.net"}).json()["result"]["id"], 12345)
         finally:
             catalog_repo.reset()
 

@@ -4,6 +4,42 @@ const BASE_URL = import.meta.env.VITE_API_URL || (
   import.meta.env.DEV ? "http://127.0.0.1:8000" : "https://api.searchtern.net"
 );
 
+let cachedDataToken: { token: string; expiresAt: number } | null = null;
+let inflightDataToken: Promise<string | null> | null = null;
+
+async function getDataToken(): Promise<string | null> {
+  const now = Date.now();
+  if (cachedDataToken && cachedDataToken.expiresAt > now) {
+    return cachedDataToken.token;
+  }
+  if (!inflightDataToken) {
+    inflightDataToken = fetch(`${BASE_URL}/data-token`)
+      .then(async (res) => {
+        if (!res.ok) return null;
+        const body = await res.json();
+        const token = typeof body?.token === "string" ? body.token : null;
+        const ttl = Number(body?.expires_in) || 600;
+        if (token) {
+          cachedDataToken = { token, expiresAt: Date.now() + Math.max(60, ttl - 120) * 1000 };
+        }
+        return token;
+      })
+      .catch(() => null)
+      .finally(() => {
+        inflightDataToken = null;
+      });
+  }
+  return inflightDataToken;
+}
+
+async function dataHeaders(extra?: Record<string, string>): Promise<Record<string, string>> {
+  const token = await getDataToken();
+  return {
+    ...(extra || {}),
+    ...(token ? { "X-Data-Token": token } : {}),
+  };
+}
+
 // subset of a job row the backend returns for same-company lookups
 export interface Job {
     id: number
@@ -98,7 +134,7 @@ export type DatasetResponse =
 export async function pullDataset(version?: string | null): Promise<DatasetResponse> {
   try {
     const url = version ? `${BASE_URL}/dataset?v=${encodeURIComponent(version)}` : `${BASE_URL}/dataset`
-    const res = await fetch(url)
+    const res = await fetch(url, { headers: await dataHeaders() })
     if (res.status === 304) return { kind: 'not-modified', etag: res.headers.get('etag') || version || '' }
     if (res.status === 404 || res.status === 405) return { kind: 'unsupported' }
     if (!res.ok) return { kind: 'error' }
@@ -123,7 +159,7 @@ export async function pullDataset(version?: string | null): Promise<DatasetRespo
 export async function pullRecent(ifNoneMatch?: string | null){
   try {
     const res = await fetch(`${BASE_URL}/recent`, {
-      headers: ifNoneMatch ? { 'If-None-Match': ifNoneMatch } : {},
+      headers: await dataHeaders(ifNoneMatch ? { 'If-None-Match': ifNoneMatch } : undefined),
     });
     if (res.status === 304) return { status: 304, data: [], etag: null };
     const data = await res.json();
@@ -137,7 +173,7 @@ export async function pullRecent(ifNoneMatch?: string | null){
 // pulls a single listing by id for /jobs/:id detail pages
 export async function pullJob(id: number | string){
   try {
-    const res = await fetch(`${BASE_URL}/jobs/${id}`);
+    const res = await fetch(`${BASE_URL}/jobs/${id}`, { headers: await dataHeaders() });
     if (!res.ok) return null;
     const data = await res.json();
     return data.result || null;
@@ -164,7 +200,7 @@ export async function pullCount(){
 export async function pullLookup(company: string, role: string, location: string){
   try {
     const url = `${BASE_URL}/jobs/lookup?company=${encodeURIComponent(company)}&role=${encodeURIComponent(role)}&location=${encodeURIComponent(location)}`;
-    const res = await fetch(url);
+    const res = await fetch(url, { headers: await dataHeaders() });
     if (!res.ok) return null;
     const data = await res.json();
     return (data?.result?.id) ?? null;
@@ -177,7 +213,7 @@ export async function pullLookup(company: string, role: string, location: string
 // pulls internships based off location via FastAPI backend
 export async function pullLocation(searchterm: string){
   try {
-    const res = await fetch(`${BASE_URL}/location?searchterm=${encodeURIComponent(searchterm.toString())}`);
+    const res = await fetch(`${BASE_URL}/location?searchterm=${encodeURIComponent(searchterm.toString())}`, { headers: await dataHeaders() });
     const data = await res.json();
     return data.result || [];
   } catch (e) {
@@ -189,7 +225,7 @@ export async function pullLocation(searchterm: string){
 // pulls internships based off keyword via FastAPI backend
 export async function pullKeyword(searchterm: string){
   try {
-    const res = await fetch(`${BASE_URL}/keywords?searchterm=${encodeURIComponent(searchterm.toString())}`);
+    const res = await fetch(`${BASE_URL}/keywords?searchterm=${encodeURIComponent(searchterm.toString())}`, { headers: await dataHeaders() });
     const data = await res.json();
     return data.result || [];
   } catch (e) {
@@ -202,7 +238,7 @@ export async function pullKeyword(searchterm: string){
 // pulls all open roles at a company (job detail "more from this company" panel)
 export async function pullCompany(name: string): Promise<Job[]> {
   try {
-    const res = await fetch(`${BASE_URL}/company?name=${encodeURIComponent(name)}`);
+    const res = await fetch(`${BASE_URL}/company?name=${encodeURIComponent(name)}`, { headers: await dataHeaders() });
     const data = await res.json();
     return data.result || [];
   } catch (e) {

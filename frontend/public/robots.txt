@@ -1,3 +1,8 @@
+# Automated scraping is not permitted. For reliable, licensed JSON API access:
+# https://searchtern.net/api  (contact: support@searchtern.net)
+# 禁止未经授权的自动化抓取。如需稳定、合法的 JSON API 数据接入：
+# https://searchtern.net/api  （联系：support@searchtern.net）
+
 User-agent: *
 Allow: /
 Disallow: /auth

@@ -9,6 +9,23 @@ const API = (
 const DEFAULT_TITLE = "SearchTern | Open-Source Listings & New-Grad Tracker";
 const DEFAULT_DESC = "SearchTern pulls listings and new-grad roles directly from company ATS systems and adds H-1B sponsorship data where available. Free, open source, and built to track every application.";
 const DEFAULT_OG_DESC = "Listings straight from company ATS systems, with H-1B sponsorship data where available. Free, open source, and no account needed to browse.";
+const OG_PROXY_SECRET = (process.env.OG_PROXY_SECRET || "").trim();
+const SCRAPER_UA_RE = /(headlesschrome|phantomjs|playwright|puppeteer|selenium|scrapy|python-requests|python-urllib|curl\/|wget\/|go-http-client|httpx|aiohttp)/i;
+
+function forbiddenResponse() {
+    return new Response(
+        "Automated access is not permitted. For reliable, licensed JSON API access, visit https://searchtern.net/api or email support@searchtern.net.\n" +
+        "禁止未经授权的自动化抓取。如需稳定、合法的 JSON API 数据接入，请访问 https://searchtern.net/api 或联系 support@searchtern.net。\n",
+        {
+            status: 403,
+            headers: {
+                "content-type": "text/plain; charset=utf-8",
+                "cache-control": "no-store",
+                "x-data-api": `${SITE}/api`,
+            },
+        },
+    );
+}
 
 function esc(s: string) {
     return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -32,7 +49,9 @@ function isRemote(location: string): boolean {
 }
 
 async function jobMeta(id: string) {
-    const res = await fetch(`${API}/jobs/${encodeURIComponent(id)}`);
+    const headers: Record<string, string> = { Referer: `${SITE}/` };
+    if (OG_PROXY_SECRET) headers["X-OG-Secret"] = OG_PROXY_SECRET;
+    const res = await fetch(`${API}/jobs/${encodeURIComponent(id)}`, { headers });
     // 410 = the listing existed and was pulled. 429 = upstream rate limit;
     // never disguise it as a 404 or crawlers will drop live postings.
     if (!res.ok) {
@@ -77,6 +96,11 @@ async function jobMeta(id: string) {
 
 export default async function handler(req: Request) {
     const url = new URL(req.url);
+    const acceptLang = (req.headers.get("accept-language") || "").toLowerCase();
+    const ua = req.headers.get("user-agent") || "";
+    if (acceptLang.includes("zh-cn") || (ua && SCRAPER_UA_RE.test(ua))) {
+        return forbiddenResponse();
+    }
     const rawId = url.searchParams.get("id") || "";
     if (rawId && !/^\d+$/.test(rawId)) {
         return new Response("Not Found", { status: 404, headers: { "content-type": "text/plain; charset=utf-8" } });
