@@ -1,6 +1,8 @@
 import { useState, useEffect, useRef, useMemo } from "react"
 import { Link, useLocation, useSearchParams } from "react-router-dom"
 import { Pagination, Popover, Text, Select, Badge, Tooltip } from '@mantine/core'
+import { useMediaQuery } from '@mantine/hooks'
+import { createPortal } from 'react-dom'
 import { notifications } from '@mantine/notifications'
 import { checkHealth, fetchSources } from "../api/internships"
 import { BookmarkSimpleIcon, FunnelSimple, CaretLeft, CaretRight, ArrowSquareOut, ListBullets, SquaresFour, MapPin, Clock, Briefcase, Tag, CurrencyDollar, SparkleIcon } from '@phosphor-icons/react';
@@ -135,6 +137,7 @@ function Jobs() {
   const [roleOpen, setRoleOpen] = useState(false)
   const [filtersOpen, setFiltersOpen] = useState(false)
   const filtersBtnRef = useRef<HTMLButtonElement>(null)
+  const isMobile = useMediaQuery('(max-width: 768px)')
   // The filter Selects portal their dropdowns out of the Popover, so the
   // Popover's own outside-click check would close on an option click. Close on
   // outside presses here instead, treating those dropdowns as inside.
@@ -666,6 +669,188 @@ function Jobs() {
     )
   }
 
+  // The button lives outside the Popover so phones can open a plain fixed
+  // sheet instead of a Floating UI popover. On phones the popover's resize
+  // observers looped with the mobile viewport (ResizeObserver errors and
+  // session-recording mutation spam), so mobile gets no popover at all.
+  const filtersButton = (
+    <button ref={filtersBtnRef} className="sort_btn" onClick={() => setFiltersOpen(o => !o)} aria-expanded={filtersOpen}>
+      <FunnelSimple size={16} weight="bold" />
+      Filters
+      {activeFilterCount > 0 && (
+        <Badge size="xs" variant="filled" color="teal" className="filters-count">
+          {activeFilterCount}
+        </Badge>
+      )}
+    </button>
+  )
+
+  const filterPanel = (
+    <>
+      <div className="filters-sheet-head">
+        <span className="filters-sheet-title">Filters</span>
+        <button type="button" className="filters-sheet-done" onClick={() => setFiltersOpen(false)}>Done</button>
+      </div>
+      <div className="filters-panel">
+        <div className="filters-section">
+          <span className="filters-section-label">Date posted</span>
+          <div className="filter-option-list filter-option-grid">
+            {RECENCY_OPTIONS.map(opt => (
+              <label key={opt.days} className="filter-option">
+                <input
+                  type="radio"
+                  name="recency"
+                  checked={recencyDays === opt.days}
+                  onChange={() => { setRecencyDays(opt.days); setPage(1) }}
+                />
+                {opt.label}
+              </label>
+            ))}
+          </div>
+          <label className="filter-option">
+            <input
+              type="checkbox"
+              checked={hideStale}
+              onChange={() => {
+                setHideStale(!hideStale)
+                setPage(1)
+              }}
+            />
+            Hide likely-filled ({STALE_DAYS}+ days)
+          </label>
+        </div>
+
+        <div className="filters-section">
+          <span className="filters-section-label">Type</span>
+          <div className="filter-option-list filter-option-grid">
+            {JOB_TYPE_OPTIONS.map(t => (
+              <label key={t.key} className="filter-option">
+                <input
+                  type="checkbox"
+                  checked={typeFilters[t.key]}
+                  onChange={() => {
+                    setTypeFilters(prev => ({ ...prev, [t.key]: !prev[t.key] }))
+                    setPage(1)
+                  }}
+                />
+                {t.label}
+              </label>
+            ))}
+          </div>
+        </div>
+
+        <div className="filters-section">
+          <span className="filters-section-label">Location</span>
+          {isMobile ? (
+            <select
+              className="filter-select"
+              aria-label="Country"
+              value={countryFilter}
+              onChange={e => { setCountryFilter(e.target.value); setStateFilter(''); setPage(1) }}
+            >
+              <option value="">All countries</option>
+              {countryOptions.map(o => (
+                <option key={o.name} value={o.name}>{o.name} ({o.count})</option>
+              ))}
+            </select>
+          ) : (
+            <Select
+              placeholder="All countries"
+              size="xs"
+              searchable
+              clearable
+              data={countryOptions.map(o => ({ value: o.name, label: `${o.name} (${o.count})` }))}
+              value={countryFilter || null}
+              onChange={val => { setCountryFilter(val || ''); setStateFilter(''); setPage(1) }}
+              maxDropdownHeight={180}
+            />
+          )}
+          {countryFilter === 'United States' && (isMobile ? (
+            <select
+              className="filter-select"
+              aria-label="State"
+              value={stateFilter}
+              onChange={e => { setStateFilter(e.target.value); setPage(1) }}
+            >
+              <option value="">All states</option>
+              {stateOptions.map(s => (
+                <option key={s} value={s}>{US_STATES[s] || s} ({s})</option>
+              ))}
+            </select>
+          ) : (
+            <Select
+              placeholder="All states"
+              size="xs"
+              searchable
+              clearable
+              data={stateOptions.map(s => ({ value: s, label: `${US_STATES[s] || s} (${s})` }))}
+              value={stateFilter || null}
+              onChange={val => { setStateFilter(val || ''); setPage(1) }}
+              maxDropdownHeight={180}
+            />
+          ))}
+        </div>
+
+        <div className="filters-section">
+          <span className="filters-section-label">Company</span>
+          <div className="filter-option-list filter-option-grid">
+            <label className="filter-option">
+              <input
+                type="checkbox"
+                checked={faangOnly}
+                onChange={() => { setFaangOnly(!faangOnly); setPage(1) }}
+              />
+              FAANG+ only
+            </label>
+            <label className="filter-option">
+              <input
+                type="checkbox"
+                checked={visaSponsorActive}
+                disabled={visaSponsorDataMissing}
+                onChange={() => { setVisaSponsorOnly(!visaSponsorOnly); setPage(1) }}
+              />
+              H-1B sponsor history
+            </label>
+          </div>
+          {visaSponsorDataMissing && (
+            <span role="status" className="filter-note">
+              Sponsorship data isn't in this listings feed, so this filter is unavailable right now.
+            </span>
+          )}
+          {isMobile ? (
+            <select
+              className="filter-select"
+              aria-label="Company size"
+              value={employeeBucket}
+              onChange={e => { setEmployeeBucket(e.target.value); setPage(1) }}
+            >
+              <option value="">Any size</option>
+              {EMPLOYEE_BUCKETS.map(b => (
+                <option key={b.label} value={b.label}>{b.label}</option>
+              ))}
+            </select>
+          ) : (
+            <Select
+              placeholder="Any size"
+              size="xs"
+              clearable
+              data={EMPLOYEE_BUCKETS.map(b => ({ value: b.label, label: b.label }))}
+              value={employeeBucket || null}
+              onChange={val => { setEmployeeBucket(val || ''); setPage(1) }}
+              maxDropdownHeight={180}
+            />
+          )}
+        </div>
+
+        {activeFilterCount > 0 && (
+          <button className="btn-clear" onClick={clearFilters}>
+            Clear all filters
+          </button>
+        )}
+      </div>
+    </>
+  )
+
   return (
     <>
       <section className="feature">
@@ -818,7 +1003,7 @@ function Jobs() {
               )}
             </button>
 
-            <Popover opened={sortOpen} onChange={setSortOpen} width={180} position="bottom-end" withArrow shadow="md" middlewares={{ size: true }} classNames={{ dropdown: 'jobs-popover' }}>
+            <Popover opened={sortOpen} onChange={setSortOpen} width={180} position="bottom-end" withArrow shadow="md" classNames={{ dropdown: 'jobs-popover' }}>
               <Popover.Target>
                 <button className="sort_btn" onClick={() => setSortOpen(o => !o)}>
                   <span aria-hidden="true">⇅</span>
@@ -842,7 +1027,7 @@ function Jobs() {
               </Popover.Dropdown>
             </Popover>
 
-            <Popover opened={roleOpen} onChange={setRoleOpen} width={200} position="bottom-end" withArrow shadow="md" middlewares={{ size: true }} classNames={{ dropdown: 'jobs-popover' }}>
+            <Popover opened={roleOpen} onChange={setRoleOpen} width={200} position="bottom-end" withArrow shadow="md" classNames={{ dropdown: 'jobs-popover' }}>
               <Popover.Target>
                 <button className="sort_btn" onClick={() => setRoleOpen(o => !o)} title="Filter by role category">
                   Roles
@@ -874,142 +1059,25 @@ function Jobs() {
               </Popover.Dropdown>
             </Popover>
 
-            <Popover opened={filtersOpen} onChange={setFiltersOpen} closeOnClickOutside={false} width={320} position="bottom-end" withArrow shadow="md" middlewares={{ size: true }} classNames={{ dropdown: 'filters-popover' }}>
-              <Popover.Target>
-                <button ref={filtersBtnRef} className="sort_btn" onClick={() => setFiltersOpen(o => !o)}>
-                  <FunnelSimple size={16} weight="bold" />
-                  Filters
-                  {activeFilterCount > 0 && (
-                    <Badge size="xs" variant="filled" color="teal" className="filters-count">
-                      {activeFilterCount}
-                    </Badge>
-                  )}
-                </button>
-              </Popover.Target>
-              <Popover.Dropdown>
-                <div className="filters-sheet-head">
-                  <span className="filters-sheet-title">Filters</span>
-                  <button type="button" className="filters-sheet-done" onClick={() => setFiltersOpen(false)}>Done</button>
+            {isMobile ? filtersButton : (
+              <Popover opened={filtersOpen} onChange={setFiltersOpen} closeOnClickOutside={false} width={320} position="bottom-end" withArrow shadow="md" classNames={{ dropdown: 'filters-popover' }}>
+                <Popover.Target>
+                  {filtersButton}
+                </Popover.Target>
+                <Popover.Dropdown>
+                  {filterPanel}
+                </Popover.Dropdown>
+              </Popover>
+            )}
+            {isMobile && filtersOpen && createPortal(
+              <>
+                <div className="filters-sheet-backdrop" onClick={() => setFiltersOpen(false)} />
+                <div className="filters-popover" role="dialog" aria-label="Filters" aria-modal="true">
+                  {filterPanel}
                 </div>
-                <div className="filters-panel">
-                  <div className="filters-section">
-                    <span className="filters-section-label">Date posted</span>
-                    <div className="filter-option-list filter-option-grid">
-                      {RECENCY_OPTIONS.map(opt => (
-                        <label key={opt.days} className="filter-option">
-                          <input
-                            type="radio"
-                            name="recency"
-                            checked={recencyDays === opt.days}
-                            onChange={() => { setRecencyDays(opt.days); setPage(1) }}
-                          />
-                          {opt.label}
-                        </label>
-                      ))}
-                    </div>
-                    <label className="filter-option">
-                      <input
-                        type="checkbox"
-                        checked={hideStale}
-                        onChange={() => {
-                          setHideStale(!hideStale)
-                          setPage(1)
-                        }}
-                      />
-                      Hide likely-filled ({STALE_DAYS}+ days)
-                    </label>
-                  </div>
-
-                  <div className="filters-section">
-                    <span className="filters-section-label">Type</span>
-                    <div className="filter-option-list filter-option-grid">
-                      {JOB_TYPE_OPTIONS.map(t => (
-                        <label key={t.key} className="filter-option">
-                          <input
-                            type="checkbox"
-                            checked={typeFilters[t.key]}
-                            onChange={() => {
-                              setTypeFilters(prev => ({ ...prev, [t.key]: !prev[t.key] }))
-                              setPage(1)
-                            }}
-                          />
-                          {t.label}
-                        </label>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="filters-section">
-                    <span className="filters-section-label">Location</span>
-                    <Select
-                      placeholder="All countries"
-                      size="xs"
-                      searchable
-                      clearable
-                      data={countryOptions.map(o => ({ value: o.name, label: `${o.name} (${o.count})` }))}
-                      value={countryFilter || null}
-                      onChange={val => { setCountryFilter(val || ''); setStateFilter(''); setPage(1) }}
-                      maxDropdownHeight={180}
-                    />
-                    {countryFilter === 'United States' && (
-                      <Select
-                        placeholder="All states"
-                        size="xs"
-                        searchable
-                        clearable
-                        data={stateOptions.map(s => ({ value: s, label: `${US_STATES[s] || s} (${s})` }))}
-                        value={stateFilter || null}
-                        onChange={val => { setStateFilter(val || ''); setPage(1) }}
-                        maxDropdownHeight={180}
-                      />
-                    )}
-                  </div>
-
-                  <div className="filters-section">
-                    <span className="filters-section-label">Company</span>
-                    <div className="filter-option-list filter-option-grid">
-                      <label className="filter-option">
-                        <input
-                          type="checkbox"
-                          checked={faangOnly}
-                          onChange={() => { setFaangOnly(!faangOnly); setPage(1) }}
-                        />
-                        FAANG+ only
-                      </label>
-                      <label className="filter-option">
-                        <input
-                          type="checkbox"
-                          checked={visaSponsorActive}
-                          disabled={visaSponsorDataMissing}
-                          onChange={() => { setVisaSponsorOnly(!visaSponsorOnly); setPage(1) }}
-                        />
-                        H-1B sponsor history
-                      </label>
-                    </div>
-                    {visaSponsorDataMissing && (
-                      <span role="status" className="filter-note">
-                        Sponsorship data isn't in this listings feed, so this filter is unavailable right now.
-                      </span>
-                    )}
-                    <Select
-                      placeholder="Any size"
-                      size="xs"
-                      clearable
-                      data={EMPLOYEE_BUCKETS.map(b => ({ value: b.label, label: b.label }))}
-                      value={employeeBucket || null}
-                      onChange={val => { setEmployeeBucket(val || ''); setPage(1) }}
-                      maxDropdownHeight={180}
-                    />
-                  </div>
-
-                  {activeFilterCount > 0 && (
-                    <button className="btn-clear" onClick={clearFilters}>
-                      Clear all filters
-                    </button>
-                  )}
-                </div>
-              </Popover.Dropdown>
-            </Popover>
+              </>,
+              document.body
+            )}
 
             <div className="view-toggle" role="radiogroup" aria-label="Listing layout">
               {VIEW_MODES.map(mode => {
