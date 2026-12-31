@@ -25,6 +25,7 @@ from threading import Lock
 from time import sleep, time
 
 import psycopg2.extras
+import requests
 
 import catalog_repo
 import email_schema
@@ -1066,12 +1067,51 @@ def render_email(matches, unsubscribe_token, cadence="weekly", prefs=None, total
     return subject, text, body, unsub_url
 
 
+def _resend_api_key():
+    """Resend's SMTP password is the API key (starts with re_). Use the HTTPS
+    API for Resend so the digest does not depend on outbound SMTP ports, which
+    hosts such as Railway block."""
+    if (SMTP_HOST or "").strip().lower() != "smtp.resend.com":
+        return ""
+    key = (SMTP_PASSWORD or "").strip()
+    return key if key.startswith("re_") else ""
+
+
+def _send_via_resend(to, subject, text, body, unsub_url):
+    resp = requests.post(
+        "https://api.resend.com/emails",
+        headers={
+            "Authorization": f"Bearer {_resend_api_key()}",
+            "Content-Type": "application/json",
+        },
+        json={
+            "from": DIGEST_FROM,
+            "to": [to],
+            "reply_to": REPLY_TO,
+            "subject": subject,
+            "text": text,
+            "html": body,
+            "headers": {
+                "List-Unsubscribe": f"<{unsub_url}>",
+                "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+            },
+        },
+        timeout=30,
+    )
+    if resp.status_code >= 400:
+        raise RuntimeError(f"Resend API {resp.status_code}: {_redact(resp.text[:200])}")
+    return resp
+
+
 def _send(to, subject, text, body, unsub_url):
     problem = smtp_problem()
     if problem:
         # Never fall back to an unauthenticated relay. Raising keeps the user due
         # so the next run retries once the configuration is fixed.
         raise RuntimeError(f"SMTP not configured: {problem}")
+    if _resend_api_key():
+        _send_via_resend(to, subject, text, body, unsub_url)
+        return
     msg = EmailMessage()
     msg["From"] = DIGEST_FROM
     msg["To"] = to
