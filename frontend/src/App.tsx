@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect } from "react"
 import { BrowserRouter, Routes, Route, Navigate, useLocation, useNavigate } from "react-router-dom"
+import { Analytics } from "@vercel/analytics/react"
 import { SpeedInsights } from "@vercel/speed-insights/react"
 import Navbar from "./components/Navbar"
 import SiteFooter from "./components/SiteFooter"
@@ -181,6 +182,7 @@ function App() {
                         </div>
                         <RouteFooter />
                         <AgentOverlay />
+                        <Analytics />
                         <SpeedInsights />
                     </div>
             </ForYouProvider>
