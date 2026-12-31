@@ -20,6 +20,7 @@ import smtplib
 from datetime import datetime, timezone
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from email.message import EmailMessage
+from email.utils import formatdate, make_msgid, parseaddr
 from threading import Lock
 from time import sleep, time
 
@@ -106,6 +107,9 @@ _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 DAILY_MIN = 1
 DAILY_MAX = 5
 DAILY_DEFAULT = 5
+# Never put three roles from the same company in one email when other
+# companies are available. A second role is allowed only to fill leftover slots.
+_MAX_PER_COMPANY = 2
 
 ROLE_OPTIONS = {
     "swe": (["Software Engineering"], r"\b(software|swe|developer|full[- ]?stack|front[- ]?end|back[- ]?end|mobile|ios|android|web)\b"),
@@ -196,6 +200,7 @@ def sanitize_prefs(raw):
         "remoteOk": raw.get("remoteOk") is not False,
         "workAuth": auth if auth in WORK_AUTH else "",
         "dailyCount": max(DAILY_MIN, min(daily, DAILY_MAX)),
+        "cadence": raw.get("cadence") if raw.get("cadence") in ("3days", "weekly") else "3days",
     }
 
 
@@ -273,11 +278,24 @@ def fingerprint(job):
     return f"{norm(job.get('company'))}|{norm(job.get('role'))}|{norm(job.get('location'))}"
 
 
-def best_matches(jobs, prefs, exclude=frozenset(), limit=DAILY_DEFAULT):
+_CORP_SUFFIXES = ("incorporated", "corporation", "corp", "inc", "llc", "ltd", "limited")
+
+
+def _company_key(company):
+    key = re.sub(r"[^a-z0-9]", "", str(company or "").lower())
+    for suffix in _CORP_SUFFIXES:
+        if key.endswith(suffix) and len(key) - len(suffix) >= 3:
+            return key[: -len(suffix)]
+    return key
+
+
+def best_matches(jobs, prefs, exclude=frozenset(), limit=DAILY_DEFAULT, with_total=False):
     """Up to `limit` unsent matches, best first — the drawer's order.
 
-    Ranked by score then by how recently the listing was posted, and deduped by
-    fingerprint so the same job never fills two places in one email.
+    Ranked by score then by how recently the listing was posted, deduped by
+    fingerprint, and diverse by company: one role per company first, then a
+    second role only if slots remain, and never a third (`_MAX_PER_COMPANY`).
+    Pass with_total=True to also get the count of all available matches.
     """
     ranked = []
     seen = set(exclude)
@@ -291,7 +309,38 @@ def best_matches(jobs, prefs, exclude=frozenset(), limit=DAILY_DEFAULT):
         seen.add(fp)
         ranked.append(((scored[0], -_days(job)), job, scored[1]))
     ranked.sort(key=lambda row: row[0], reverse=True)
-    return [(job, reasons) for _, job, reasons in ranked[:limit]]
+    pairs = [(job, reasons) for _, job, reasons in ranked]
+    order = {fingerprint(job): i for i, (job, _) in enumerate(pairs)}
+    picked = []
+    picked_fps = set()
+    company_counts = {}
+    # First pass: one role per company, in rank order.
+    for job, reasons in pairs:
+        if len(picked) >= limit:
+            break
+        key = _company_key(job.get("company")) or fingerprint(job)
+        if company_counts.get(key, 0):
+            continue
+        picked.append((job, reasons))
+        picked_fps.add(fingerprint(job))
+        company_counts[key] = 1
+    # Second pass: fill remaining slots with other roles, capping each company.
+    for job, reasons in pairs:
+        if len(picked) >= limit:
+            break
+        fp = fingerprint(job)
+        if fp in picked_fps:
+            continue
+        key = _company_key(job.get("company")) or fp
+        if company_counts.get(key, 0) >= _MAX_PER_COMPANY:
+            continue
+        picked.append((job, reasons))
+        picked_fps.add(fp)
+        company_counts[key] = company_counts.get(key, 0) + 1
+    picked.sort(key=lambda pair: order[fingerprint(pair[0])])
+    if with_total:
+        return picked, len(pairs)
+    return picked
 
 
 def _days(job):
@@ -451,61 +500,581 @@ def _job_url(job):
     return _with_utm(job.get("link"))
 
 
-def render_email(matches, unsubscribe_token):
-    """One email listing every match the user asked for, best first."""
+_PREFS_ROLE_SHORT = {
+    "swe": "SWE", "ai": "AI/ML", "data": "Data", "security": "Security",
+    "devops": "DevOps", "hardware": "Hardware", "product": "Product",
+    "quant": "Quant", "research": "Research", "business": "Business",
+}
+_PREFS_TYPE_SHORT = {
+    "summer": "Summer", "fall": "Fall", "spring": "Spring",
+    "winter": "Winter", "coop": "Co-op", "newgrad": "New Grad",
+}
+_ROLE_SHORT = {
+    "Software Engineering": "SWE",
+    "Data/ML/AI": "AI / ML",
+    "Business/Analytics": "Data / Analytics",
+    "Cybersecurity": "Security",
+    "DevOps/SRE": "DevOps",
+    "Hardware/Embedded": "Hardware",
+    "Product/Design": "Product",
+    "Finance/Quant": "Quant",
+    "Accounting": "Accounting",
+    "Research/Science": "Research",
+    "Operations/Supply": "Operations",
+    "Sales/Business Dev": "Business",
+    "Marketing/Comms": "Marketing",
+}
+_REASON_ROLE_SHORT = {
+    "Software Development": "SWE",
+    "AI / Machine Learning": "AI / ML",
+    "Data Analysis / Science": "Data / Analytics",
+    "Cybersecurity": "Security",
+    "DevOps / Cloud / SRE": "DevOps",
+    "Hardware / Embedded": "Hardware",
+    "Product / Design": "Product",
+    "Quant / Finance": "Quant",
+    "Research / Science": "Research",
+    "Business / Operations": "Business",
+}
+_SHORT_TYPE = {
+    "newgrad": "New grad", "summer": "Summer", "fall": "Fall",
+    "spring": "Spring", "winter": "Winter", "coop": "Co-op",
+}
+_LOGO_PALETTE = (
+    ("#dcfce7", "#166534"), ("#dbeafe", "#1e40af"), ("#ede9fe", "#5b21b6"),
+    ("#fef3c7", "#92400e"), ("#fce7f3", "#9d174d"), ("#e2e8f0", "#334155"),
+)
+
+
+def _summer_year(now=None):
+    now = now or datetime.now(timezone.utc)
+    return now.year if now.month <= 8 else now.year + 1
+
+
+def _role_short(job):
+    label = _ROLE_SHORT.get(job.get("category") or "")
+    if label:
+        return label
+    role = job.get("role") or ""
+    for key, rx in ROLE_RE.items():
+        if rx.search(role):
+            return _REASON_ROLE_SHORT.get(ROLE_LABELS[key], "")
+    return ""
+
+
+def _type_label(job):
+    t = job.get("type") or ""
+    role = job.get("role") or ""
+    season = str(job.get("season") or "").strip()
+    if t == "newgrad":
+        year = re.search(r"(20\d{2})", role) or re.search(r"(20\d{2})", season)
+        return f"New grad {year.group(1)}" if year else "New grad"
+    base = _SHORT_TYPE.get(t)
+    if not base and t in ("internship", "intern", "co-op", "coop", ""):
+        base = "Internship"
+    if not base:
+        return ""
+    explicit = next((k for k, rx in SEASON_RE.items() if rx.search(role)), None)
+    if explicit == "coop":
+        return "Co-op"
+    if explicit:
+        label = _SHORT_TYPE.get(explicit, explicit.title())
+        year = re.search(r"(20\d{2})", role) or re.search(r"(20\d{2})", season)
+        return f"{label} {year.group(1)}" if year else label
+    if re.fullmatch(r"\d{4}", season):
+        return f"{base} {season}"
+    if season and len(season) <= 20 and re.search(
+        r"(?i)summer|fall|spring|winter|co-?op|new grad", season
+    ):
+        return season
+    return base
+
+
+def _summary_type(job):
+    if job.get("type") == "newgrad":
+        return "New Grad"
+    return _type_label(job) or "Internship"
+
+
+_US_STATES = {
+    "alabama": "AL", "alaska": "AK", "arizona": "AZ", "arkansas": "AR",
+    "california": "CA", "colorado": "CO", "connecticut": "CT", "delaware": "DE",
+    "florida": "FL", "georgia": "GA", "hawaii": "HI", "idaho": "ID",
+    "illinois": "IL", "indiana": "IN", "iowa": "IA", "kansas": "KS",
+    "kentucky": "KY", "louisiana": "LA", "maine": "ME", "maryland": "MD",
+    "massachusetts": "MA", "michigan": "MI", "minnesota": "MN", "mississippi": "MS",
+    "missouri": "MO", "montana": "MT", "nebraska": "NE", "nevada": "NV",
+    "new hampshire": "NH", "new jersey": "NJ", "new mexico": "NM", "new york": "NY",
+    "north carolina": "NC", "north dakota": "ND", "ohio": "OH", "oklahoma": "OK",
+    "oregon": "OR", "pennsylvania": "PA", "rhode island": "RI", "south carolina": "SC",
+    "south dakota": "SD", "tennessee": "TN", "texas": "TX", "utah": "UT",
+    "vermont": "VT", "virginia": "VA", "washington": "WA", "west virginia": "WV",
+    "wisconsin": "WI", "wyoming": "WY", "district of columbia": "DC",
+}
+_STATE_CODES = set(_US_STATES.values())
+_COUNTRY_TOKENS = {"us", "usa", "u.s.", "u.s.a.", "united states", "united states of america"}
+_KEEP_UPPER = {
+    "IBM", "AWS", "AMD", "SAP", "HP", "HPE", "GE", "EY", "UBS", "PNC", "GM",
+    "NASA", "NIST", "MIT", "UCLA", "NYU", "CMU", "JPM", "KPMG", "PWC", "TSMC",
+    "ASML", "ARM", "BP", "3M", "DHL", "UPS", "CVS", "AIG", "BNY", "ADP",
+}
+
+
+def _normalize_company(name):
+    """Title-case ALL-CAPS/all-lowercase scraped names while keeping brands/acronyms."""
+    raw = re.sub(r"\s+", " ", str(name or "")).strip()
+    if not raw:
+        return ""
+    # Strip noisy legal suffix only if duplicated? Keep real company name intact.
+    if raw.upper() in _KEEP_UPPER:
+        return raw.upper()
+    if raw.isupper() or raw.islower():
+        words = []
+        for word in raw.split(" "):
+            if word.upper() in _KEEP_UPPER:
+                words.append(word.upper())
+            elif len(word) <= 2 and word.isalpha():
+                words.append(word.upper() if word.upper() in _KEEP_UPPER else word.title())
+            else:
+                words.append(word.title())
+        return " ".join(words)
+    return raw
+
+
+def _state_abbr(token):
+    t = token.strip()
+    if t.upper() in _STATE_CODES:
+        return t.upper()
+    return _US_STATES.get(t.lower())
+
+
+def _clean_location(location):
+    """Normalize messy scraped locations: 'US, CA, Santa Clara' -> 'Santa Clara, CA'."""
+    loc = re.sub(r"\s+", " ", str(location or "")).strip()
+    if not loc:
+        return ""
+    if re.fullmatch(r"(?i)remote(?:\s*[-,/(]\s*(?:us|usa|united states)\s*\)?)?", loc):
+        return "Remote"
+    # Handle semicolon-separated multi-location strings first.
+    if ";" in loc:
+        chunks = [c.strip() for c in loc.split(";") if c.strip()]
+        if len(chunks) > 1:
+            first = _clean_location(chunks[0])
+            return f"{first} (+{len(chunks) - 1})"
+    if re.fullmatch(r"(?i)washington\s*,?\s*d\.?c\.?", loc):
+        return "Washington, DC"
+    # Handle reversed "State City" like "California San Francisco".
+    m_state_city = re.match(
+        r"^(?P<state>" + "|".join(sorted(_US_STATES, key=len, reverse=True)) + r")\s+(?P<city>.+)$",
+        loc,
+        re.IGNORECASE,
+    )
+    if m_state_city and "," not in loc:
+        state_name = m_state_city.group("state").lower()
+        city = m_state_city.group("city").strip()
+        # "New York City" is a city, not the state of New York.
+        if not (state_name == "new york" and city.lower() == "city"):
+            return f"{city}, {_US_STATES[state_name]}"
+
+    parts = [p.strip() for p in loc.split(",") if p.strip()]
+    parts = [p for p in parts if p.lower() not in _COUNTRY_TOKENS]
+    if not parts:
+        return "United States"
+    # Deduplicate while preserving order. A repeated two-part string such as
+    # "New York, New York" is city + state, so keep both parts.
+    if len(parts) > 2:
+        parts = list(dict.fromkeys(parts))
+    if len(parts) == 1:
+        out = parts[0]
+        return out if len(out) <= 44 else out[:41].rstrip() + "…"
+    # Pattern: "CA, Santa Clara" (after US was stripped from "US, CA, Santa Clara").
+    # Check the state column first so a city named after a state ("New York",
+    # "Washington") keeps its name; only the state part gets abbreviated.
+    if len(parts) == 2:
+        st0 = _state_abbr(parts[0])
+        st1 = _state_abbr(parts[1])
+        if st1:
+            out = f"{parts[0]}, {st1}"
+        elif st0:
+            out = f"{parts[1]}, {st0}"
+        else:
+            out = f"{parts[0]}, {parts[1]}"
+        return out if len(out) <= 44 else out[:41].rstrip() + "…"
+    # Pattern: "City, ST, City, ST, City, ST" -> "City, ST (+2)".
+    if len(parts) >= 4:
+        pairs = []
+        i = 0
+        while i < len(parts):
+            if i + 1 < len(parts):
+                st = _state_abbr(parts[i + 1])
+                if st:
+                    pairs.append(f"{parts[i]}, {st}")
+                    i += 2
+                    continue
+            pairs.append(parts[i])
+            i += 1
+        if len(pairs) >= 3:
+            out = f"{pairs[0]} (+{len(pairs) - 1})"
+        else:
+            out = " · ".join(pairs)
+        return out if len(out) <= 44 else out[:41].rstrip() + "…"
+    # Three parts: keep the leading city/area and abbreviate a trailing state.
+    st_last = _state_abbr(parts[-1])
+    if st_last:
+        out = f"{', '.join(parts[:-1])}, {st_last}"
+    else:
+        normalized = [(_state_abbr(p) or p) for p in parts]
+        out = ", ".join(dict.fromkeys(normalized))
+    return out if len(out) <= 44 else out[:41].rstrip() + "…"
+
+
+_REQ_PREFIX_RE = re.compile(
+    r"^(?:\[[^\]]{2,20}\]\s*|\d{4,}(?:[-_]\d+)+\s*[:\-–]\s*|req[-_\s]*\d+\s*[:\-–]\s*)",
+    re.IGNORECASE,
+)
+
+_COMPANY_DOMAINS = {
+    "nvidia": "nvidia.com", "lyft": "lyft.com", "meta": "meta.com", "stripe": "stripe.com",
+    "ibm": "ibm.com", "google": "google.com", "microsoft": "microsoft.com", "amazon": "amazon.com",
+    "apple": "apple.com", "salesforce": "salesforce.com", "openai": "openai.com",
+    "anthropic": "anthropic.com", "databricks": "databricks.com", "uber": "uber.com",
+    "airbnb": "airbnb.com", "figma": "figma.com", "notion": "notion.so", "plaid": "plaid.com",
+    "roblox": "roblox.com", "spotify": "spotify.com", "netflix": "netflix.com",
+    "cloudflare": "cloudflare.com", "adobe": "adobe.com", "oracle": "oracle.com",
+    "cisco": "cisco.com", "intel": "intel.com", "amd": "amd.com", "qualcomm": "qualcomm.com",
+    "tesla": "tesla.com", "capital one": "capitalone.com", "jpmorgan": "jpmorgan.com",
+    "goldman sachs": "goldmansachs.com", "bloomberg": "bloomberg.com", "citadel": "citadel.com",
+    "jane street": "janestreet.com", "palantir": "palantir.com", "snowflake": "snowflake.com",
+    "mongodb": "mongodb.com", "datadog": "datadoghq.com", "atlassian": "atlassian.com",
+    "shopify": "shopify.com", "coinbase": "coinbase.com", "robinhood": "robinhood.com",
+    "doordash": "doordash.com", "instacart": "instacart.com", "ramp": "ramp.com",
+    "rippling": "rippling.com", "scale ai": "scale.com", "vercel": "vercel.com",
+    "linear": "linear.app", "siemens": "siemens.com", "teradyne": "teradyne.com",
+    "aecom": "aecom.com", "engie": "engie.com", "palantir technologies": "palantir.com",
+}
+
+_ATS_HOSTS = (
+    ("greenhouse.io", "Greenhouse"),
+    ("lever.co", "Lever"),
+    ("ashbyhq.com", "Ashby"),
+    ("myworkdayjobs.com", "Workday"),
+    ("smartrecruiters.com", "SmartRecruiters"),
+    ("eightfold.ai", "Eightfold"),
+    ("rippling.com", "Rippling"),
+    ("oraclecloud.com", "Oracle"),
+    ("icims.com", "iCIMS"),
+    ("jobvite.com", "Jobvite"),
+    ("bamboohr.com", "BambooHR"),
+    ("workable.com", "Workable"),
+    ("breezy.hr", "Breezy"),
+)
+
+
+def _clean_role(role):
+    """Strip noisy ATS req-ID prefixes like '815003-105:Summer Intern'."""
+    text = re.sub(r"\s+", " ", str(role or "")).strip()
+    cleaned = _REQ_PREFIX_RE.sub("", text).strip()
+    return cleaned or text
+
+
+def _company_logo_url(company):
+    raw = str(company or "").strip().lower()
+    domain = _COMPANY_DOMAINS.get(raw)
+    if not domain:
+        slug = re.sub(r"[^a-z0-9]", "", raw)
+        domain = f"{slug}.com" if slug else ""
+    if not domain:
+        return ""
+    return f"https://www.google.com/s2/favicons?domain={domain}&sz=128"
+
+
+def _ats_label(job):
+    src = str(job.get("source") or "").strip()
+    if src and len(src) <= 20:
+        return src
+    link = str(job.get("link") or "").lower()
+    host = urlsplit(link).hostname or ""
+    for needle, label in _ATS_HOSTS:
+        if needle in host:
+            return label
+    return "Direct"
+
+
+def _freshness_label(job):
+    days = _days(job)
+    if days <= 0:
+        return "Posted today"
+    if days == 1:
+        return "Posted 1d ago"
+    if days <= 30:
+        return f"Posted {int(days)}d ago"
+    return ""
+
+
+def _is_new_today(job):
+    return _days(job) <= 0
+
+
+def _intro_line(matches, cadence="3days"):
+    """Personalized 1-line headline naming match count and how many were posted today."""
+    del cadence
+    count = len(matches)
+    today = sum(1 for job, _ in matches if _is_new_today(job))
+    if count == 1:
+        return "1 new job match for you. Posted today." if today else "1 new job match for you."
+    if today == 1:
+        return f"{count} new job matches for you. 1 was posted today."
+    if today > 1:
+        return f"{count} new job matches for you. {today} were posted today."
+    return f"{count} new job matches for you."
+
+
+_REASON_PHRASE = {
+    "New grad": "new-graduate",
+    "Summer internship": "summer internship",
+    "Fall internship": "fall internship",
+    "Spring internship": "spring internship",
+    "Winter internship": "winter internship",
+    "Co-op": "co-op",
+    "Sponsors H-1B": "H-1B sponsorship",
+    "Remote": "remote",
+}
+_NON_PREF_REASONS = {"New today", "This week"}
+
+
+def _relevance_line(reasons):
+    """Natural one-line explanation of why this role matched the user's preferences."""
+    items = []
+    for raw in reasons or ():
+        r = str(raw or "").strip()
+        if not r or r in _NON_PREF_REASONS:
+            continue
+        phrase = _REASON_PHRASE.get(r, r)
+        if phrase not in items:
+            items.append(phrase)
+    if not items:
+        return ""
+    if len(items) == 1:
+        return f"Matches your {items[0]} preference."
+    if len(items) == 2:
+        return f"Matches your {items[0]} and {items[1]} preferences."
+    return f"Matches your {', '.join(items[:-1])}, and {items[-1]} preferences."
+
+
+def _signal_tags(job):
+    """High-signal tags: freshness, level/season, track, remote, sponsorship, pay."""
+    tags = []
+    if _is_new_today(job):
+        tags.append("New today")
+    season = _type_label(job)
+    if season and season not in ("Internship",):
+        tags.append(season)
+    role_short = _role_short(job)
+    if role_short:
+        tags.append(role_short)
+    loc = str(job.get("location") or "").lower()
+    if "remote" in loc and _clean_location(job.get("location")) != "Remote":
+        tags.append("Remote")
+    if job.get("visa_sponsor") is True:
+        tags.append("H-1B")
+    comp = str(job.get("compensation") or job.get("salary") or "").strip()
+    if comp:
+        tags.append(comp)
+    return " · ".join(tags)
+
+
+def _date_label():
+    now = datetime.now(timezone.utc)
+    return f"{now.strftime('%b')} {now.day}"
+
+
+def render_email(matches, unsubscribe_token, cadence="3days", prefs=None, total_matches=None):
+    """Minimal editorial digest: 540px warm off-white, green borders, Lexend, hairline rows."""
+    del prefs, total_matches  # intentionally unused: never leak giant unfiltered counts
     e = html.escape
+    font = "'Lexend',-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif"
+    count = len(matches)
     unsub_url = f"{API_URL}/foryou/unsubscribe?token={unsubscribe_token}"
     prefs_url = _with_utm(f"{SITE_URL}/for-you")
+    site_url = _with_utm(f"{SITE_URL}/")
     logo_url = f"{SITE_URL}/favicon.png"
-    count = len(matches)
-    subject = (
-        f"New SearchTern match: {matches[0][0].get('company')}"
-        if count == 1
-        else f"{count} new SearchTern matches for you"
+    lead_job = matches[0][0]
+    lead_company = _normalize_company(lead_job.get("company")) or "SearchTern"
+    lead_role = _clean_role(lead_job.get("role")) or "New role"
+    if count == 1:
+        subject = f"{lead_role} at {lead_company} — new match on SearchTern"
+    else:
+        subject = f"{lead_role} at {lead_company} + {count - 1} more"
+    intro = _intro_line(matches, cadence)
+    is_weekly = cadence == "weekly"
+    header_meta = f"{_date_label()} · {'weekly' if is_weekly else '3-day'}"
+    every_3_html = (
+        f'<a class="st-link" href="{e(prefs_url)}" style="color:#6B7280;text-decoration:underline;">Every 3 days</a>'
+        if is_weekly
+        else '<span class="st-title" style="color:#111827;font-weight:600;">Every 3 days</span>'
     )
-    intro = (
-        "Here's the match we found for you this week:"
-        if count == 1
-        else f"Here are your top {count} matches from the last few days:"
+    weekly_html = (
+        '<span class="st-title" style="color:#111827;font-weight:600;">Weekly</span>'
+        if is_weekly
+        else f'<a class="st-link" href="{e(prefs_url)}" style="color:#6B7280;text-decoration:underline;">Weekly</a>'
     )
+    freq_text = "Every 3 days · Weekly (current)" if is_weekly else "Every 3 days (current) · Weekly"
+    preheader = intro
+    cta_text = "Explore all your matches"
     text_parts = [intro, ""]
-    cards = []
+    rows = []
     for job, reasons in matches:
-        why = " · ".join(reasons)
-        job_url = _job_url(job)
+        company = _normalize_company(job.get("company"))
+        role = _clean_role(job.get("role"))
+        location = _clean_location(job.get("location"))
+        job_url = _job_url(job) or ""
+        tags = _signal_tags(job)
+        relevance = _relevance_line(reasons)
+        company_loc = " · ".join(part for part in (company, location) if part)
+        tags_html = (
+            f'<div class="st-tag" style="margin-top:4px;font-family:{font};'
+            f'font-size:12px;line-height:1.4;color:#2F6B4F;font-weight:500;">{e(tags)}</div>'
+            if tags else ""
+        )
+        relevance_html = (
+            f'<div class="st-muted" style="margin-top:3px;font-family:{font};'
+            f'font-size:12px;line-height:1.4;color:#5B6472;font-weight:400;">{e(relevance)}</div>'
+            if relevance else ""
+        )
+        logo_src = _company_logo_url(company)
+        job_logo_html = (
+            f'<td width="34" valign="middle" style="width:34px;padding-right:12px;">'
+            f'<table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>'
+            f'<td class="st-logo-box" width="34" height="34" align="center" valign="middle" style="width:34px;height:34px;background:#ffffff;border:1px solid #cbe6d6;border-radius:8px;">'
+            f'<img src="{e(logo_src)}" width="20" height="20" alt="" style="display:block;width:20px;height:20px;border:0;">'
+            f'</td></tr></table></td>'
+            if logo_src else ""
+        )
+        rows.append(f"""\
+        <tr>
+          <td class="st-row" style="padding:14px 0;border-top:1px solid #cbe6d6;">
+            <a href="{e(job_url)}" style="display:block;text-decoration:none;color:inherit;">
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+                <tr>
+                  {job_logo_html}
+                  <td valign="middle" style="padding-right:16px;">
+                    <div class="st-title" style="font-family:{font};font-size:15px;font-weight:600;line-height:1.35;color:#111827;">{e(role)}</div>
+                    <div class="st-muted" style="margin-top:2px;font-family:{font};font-size:13px;line-height:1.4;color:#5B6472;">{e(company_loc)}</div>
+                    {tags_html}
+                    {relevance_html}
+                  </td>
+                  <td valign="middle" align="right" width="60" style="width:60px;white-space:nowrap;font-family:{font};font-size:13px;font-weight:600;">
+                    <span class="st-apply" style="color:#2F6B4F;">View &rarr;</span>
+                  </td>
+                </tr>
+              </table>
+            </a>
+          </td>
+        </tr>""")
+        line_meta = " — ".join(part for part in (company_loc, tags) if part)
+        text_parts += [role, line_meta]
+        if relevance:
+            text_parts.append(relevance)
         text_parts += [
-            f"{job.get('company')}: {job.get('role')}",
-            f"{job.get('location') or ''}",
-            f"Why: {why}",
-            f"View & apply: {job_url}",
+            f"View: {job_url}" if job_url else "View on SearchTern",
             "",
         ]
-        cards.append(f"""\
-  <div style="border:1px solid #e2e8f0;border-radius:8px;padding:16px;margin-bottom:12px">
-    <div style="font-weight:700;font-size:16px">{e(job.get('company') or '')}</div>
-    <div>{e(job.get('role') or '')}</div>
-    <div style="color:#5e6c84;font-size:13px">{e(job.get('location') or '')}</div>
-    <div style="color:#2d7a4f;font-size:13px;margin-top:6px">Why: {e(why)}</div>
-    <a href="{e(job_url or '')}" style="display:inline-block;margin-top:12px;padding:8px 14px;border-radius:6px;background:#3aa76d;color:#fff;text-decoration:none;font-weight:600">View &amp; apply</a>
-  </div>""")
-    text = "\n".join(text_parts + [
-        f"Change preferences: {prefs_url}",
+    text_parts += [
+        f"{cta_text} →: {prefs_url}",
+        "",
+        "You're receiving this because you enabled For You job-match emails.",
+        f"Edit preferences: {prefs_url}",
+        freq_text,
         f"Unsubscribe: {unsub_url}",
-    ])
+        "SearchTern · searchtern.net",
+    ]
+    text = "\n".join(text_parts)
     body = f"""\
-<div style="font-family:Arial,Helvetica,sans-serif;max-width:520px;margin:0 auto;color:#172b4d">
-  <div style="margin:16px 0">
-    <img src="{e(logo_url)}" width="36" height="36" alt="SearchTern" style="vertical-align:middle;border:0;width:36px;height:36px;margin-right:10px" />
-    <span style="font-weight:800;font-size:20px;vertical-align:middle">Search<span style="color:#2d7a4f">Tern</span></span>
-  </div>
-  <p>{intro}</p>
-{chr(10).join(cards)}
-  <p style="font-size:12px;color:#5e6c84;margin-top:20px">
-    You're getting this because you turned on match emails (about every 3 days).
-    <a href="{e(prefs_url)}" style="color:#2d7a4f">Change preferences</a> ·
-    <a href="{e(unsub_url)}" style="color:#2d7a4f">Unsubscribe</a>
-  </p>
-</div>"""
+<!doctype html>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="supported-color-schemes" content="light dark">
+<title>{e(subject)}</title>
+<!--[if !mso]><!--><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Lexend:wght@400;500;600;700;800&display=swap"><!--<![endif]-->
+<style>
+  @media (prefers-color-scheme: dark) {{
+    body, .st-canvas {{ background:#0f1419 !important; }}
+    .st-box {{ background:#111916 !important; border-color:#3aa76d !important; }}
+    .st-title {{ color:#f1f5f9 !important; }}
+    .st-muted {{ color:#94a3b8 !important; }}
+    .st-row, .st-footer {{ border-top-color:#264d3b !important; }}
+    .st-logo-box {{ border-color:#264d3b !important; }}
+    .st-tag, .st-apply, .st-link, .st-brand-accent {{ color:#4ade80 !important; }}
+    .st-cta {{ background:#2F6B4F !important; color:#f8fafc !important; }}
+    .st-domain, .st-domain a {{ color:#64748b !important; }}
+  }}
+</style>
+</head>
+<body class="st-canvas" style="margin:0;padding:0;background:#FAFAF8;color:#111827;color-scheme:light dark;font-family:{font};">
+  <div style="display:none;max-height:0;overflow:hidden;opacity:0;mso-hide:all;">{e(preheader)}</div>
+  <table role="presentation" class="st-canvas" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#FAFAF8;">
+    <tr>
+      <td align="center" style="padding:28px 16px;">
+        <table role="presentation" class="st-box" width="540" cellpadding="0" cellspacing="0" border="0" style="width:100%;max-width:540px;background:#FAFAF8;border:2px solid #3a9e6e;border-radius:12px;text-align:left;">
+          <tr>
+            <td style="padding:26px 26px 18px 26px;">
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+                <tr>
+                  <td valign="middle" style="font-family:{font};">
+                    <img src="{e(logo_url)}" width="28" height="28" alt="SearchTern" style="vertical-align:middle;border:0;width:28px;height:28px;margin-right:9px;">
+                    <span class="st-title" style="font-size:24px;font-weight:700;line-height:1.2;color:#111827;vertical-align:middle;letter-spacing:-0.02em;">Search<span class="st-brand-accent" style="color:#2d7a4f;">Tern</span></span>
+                  </td>
+                  <td class="st-muted" align="right" valign="middle" style="font-family:{font};font-size:12px;color:#6B7280;white-space:nowrap;">{e(header_meta)}</td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:0 26px 20px 26px;">
+              <p class="st-title" style="margin:0;font-family:{font};font-size:16px;line-height:1.5;font-weight:500;color:#1C2434;">{e(intro)}</p>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:0 26px;">
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+{chr(10).join(rows)}
+              </table>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:0 26px;">
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+                <tr>
+                  <td style="padding:22px 0 24px 0;border-top:1px solid #cbe6d6;" class="st-row">
+                    <a class="st-cta" href="{e(prefs_url)}" style="display:inline-block;padding:10px 18px;border-radius:6px;background:#2F6B4F;color:#FAFAF8;font-family:{font};font-size:14px;font-weight:600;text-decoration:none;">{e(cta_text)} &rarr;</a>
+                  </td>
+                </tr>
+                <tr>
+                  <td class="st-footer" style="padding:16px 0 24px 0;border-top:1px solid #cbe6d6;">
+                    <p class="st-muted" style="margin:0 0 6px 0;font-family:{font};font-size:12px;line-height:1.5;color:#6B7280;">You're receiving this because you enabled For You job-match emails.</p>
+                    <p class="st-muted" style="margin:0 0 6px 0;font-family:{font};font-size:12px;line-height:1.5;color:#6B7280;">
+                      <a class="st-link" href="{e(prefs_url)}" style="color:#6B7280;text-decoration:underline;">Edit preferences</a> &middot;
+                      {every_3_html} &middot;
+                      {weekly_html} &middot;
+                      <a class="st-link" href="{e(unsub_url)}" style="color:#6B7280;text-decoration:underline;">Unsubscribe</a>
+                    </p>
+                    <p class="st-domain" style="margin:0;font-family:{font};font-size:12px;line-height:1.5;color:#9CA3AF;">
+                      <a href="{e(site_url)}" style="color:#9CA3AF;text-decoration:none;">SearchTern</a> &middot; <a href="{e(site_url)}" style="color:#9CA3AF;text-decoration:none;">searchtern.net</a>
+                    </p>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>"""
     return subject, text, body, unsub_url
 
 
@@ -520,6 +1089,9 @@ def _send(to, subject, text, body, unsub_url):
     msg["To"] = to
     msg["Reply-To"] = REPLY_TO
     msg["Subject"] = subject
+    msg["Date"] = formatdate(localtime=False)
+    sender_domain = parseaddr(DIGEST_FROM)[1].partition("@")[2] or "searchtern.net"
+    msg["Message-ID"] = make_msgid(domain=sender_domain)
     msg["List-Unsubscribe"] = f"<{unsub_url}>"
     msg["List-Unsubscribe-Post"] = "List-Unsubscribe=One-Click"
     msg.set_content(text)
@@ -577,7 +1149,11 @@ _DUE_SQL = """
     SELECT p.user_id, p.email, p.prefs, p.unsubscribe_token, p.last_sent_at
     FROM foryou_profiles p
     WHERE p.opt_in
-      AND (p.last_sent_at IS NULL OR p.last_sent_at < now() - %s::interval)
+      AND (p.last_sent_at IS NULL OR (
+          p.last_sent_at < now() - %s::interval
+          AND (COALESCE(p.prefs->>'cadence', '3days') <> 'weekly'
+               OR p.last_sent_at < now() - interval '7 days')
+      ))
       AND NOT EXISTS (
           SELECT 1 FROM email_suppressions s
           WHERE s.email = lower(p.email)
@@ -721,7 +1297,9 @@ def _deliver_one(row, jobs):
             cur.execute("SELECT fingerprint FROM foryou_sent WHERE user_id = %s", (row["user_id"],))
             already = {r[0] for r in cur.fetchall()}
         prefs = sanitize_prefs(row["prefs"])
-        matches = best_matches(jobs, prefs, already, prefs["dailyCount"])
+        matches, total_matches = best_matches(
+            jobs, prefs, already, prefs["dailyCount"], with_total=True
+        )
         if not matches:
             finish_claim(conn, row["user_id"], period, token, "skipped")
             return "no_match"
@@ -746,7 +1324,16 @@ def _deliver_one(row, jobs):
             conn.commit()
             return "no_match"
         try:
-            _send(row["email"], *render_email(matches, row["unsubscribe_token"]))
+            _send(
+                row["email"],
+                *render_email(
+                    matches,
+                    row["unsubscribe_token"],
+                    prefs.get("cadence", "3days"),
+                    prefs=prefs,
+                    total_matches=total_matches,
+                ),
+            )
         except Exception as e:
             detail = _redact(e)
             logger.error("For You digest: send to user %s failed: %s", row["user_id"], detail)

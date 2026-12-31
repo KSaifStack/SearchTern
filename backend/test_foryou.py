@@ -112,9 +112,11 @@ class CadenceTests(unittest.TestCase):
             [({"company": "Acme", "role": "SWE Intern", "location": "NYC", "link": "https://x"}, ["SWE"])],
             "token",
         )
-        self.assertNotIn("today", subject.lower())
-        self.assertNotIn("today", text.lower())
-        self.assertIn("every 3 days", body)
+        self.assertNotIn("daily", subject.lower())
+        self.assertNotIn("daily", text.lower())
+        self.assertNotIn("every day", body.lower())
+        self.assertIn("Every 3 days", body)
+        self.assertIn("3-day", body)
 
     def test_email_uses_the_brand_logo(self):
         _, _, body, _ = foryou.render_email(
@@ -122,6 +124,72 @@ class CadenceTests(unittest.TestCase):
             "token",
         )
         self.assertIn(f'src="{foryou.SITE_URL}/favicon.png"', body)
+
+
+class EmailLayoutTests(unittest.TestCase):
+    def jobs(self):
+        return [
+            {"id": 1, "company": "Nvidia", "role": "AI Research Scientist – New Grad", "location": "Santa Clara, CA", "link": "https://x", "date": "0", "category": "Data/ML/AI", "type": "newgrad", "season": "2027"},
+            {"id": 2, "company": "Salesforce", "role": "Product Management Intern", "location": "San Francisco, CA", "link": "https://x", "date": "0", "category": "Product/Design", "type": "summer", "season": "2027"},
+            {"id": 3, "company": "IBM", "role": "AI Foundations Research Intern", "location": "Cambridge, MA", "link": "https://x", "date": "3", "category": "Data/ML/AI", "type": "summer", "season": "2027"},
+        ]
+
+    def test_compact_card_has_summary_badge_cta_and_footer(self):
+        matches = [
+            (self.jobs()[0], ["AI / Machine Learning", "New grad", "New today"]),
+            (self.jobs()[1], ["Product / Design", "Summer internship", "New today"]),
+            (self.jobs()[2], ["AI / Machine Learning", "Summer internship"]),
+        ]
+        prefs = foryou.sanitize_prefs({"roles": ["ai", "swe"], "jobTypes": ["summer", "newgrad"]})
+        subject, text, body, _ = foryou.render_email(matches, "token", "3days", prefs=prefs, total_matches=746)
+        self.assertEqual(subject, "AI Research Scientist – New Grad at Nvidia + 2 more")
+        self.assertIn("3 new job matches for you. 2 were posted today.", body)
+        self.assertIn("New today · New grad 2027 · AI / ML", body)
+        self.assertIn("Matches your AI / Machine Learning and new-graduate preferences.", body)
+        self.assertIn("View &rarr;", body)
+        self.assertIn("Explore all your matches &rarr;", body)
+        self.assertNotIn("746", body)
+        self.assertIn("You're receiving this because you enabled For You job-match emails.", body)
+        self.assertIn("Edit preferences", body)
+        self.assertIn("Every 3 days", body)
+        self.assertIn("Weekly", body)
+        self.assertIn('font-weight:600;">Every 3 days</span>', body)
+        self.assertIn("Every 3 days (current) · Weekly", text)
+        self.assertIn("Unsubscribe", body)
+        self.assertIn("searchtern.net</a>", body)
+        self.assertIn("#FAFAF8", body)
+        self.assertIn("max-width:540px", body)
+        self.assertIn("prefers-color-scheme: dark", body)
+        self.assertIn("Explore all your matches", text)
+
+        _, weekly_text, weekly_body, _ = foryou.render_email(matches, "token", "weekly", prefs=prefs)
+        self.assertIn('font-weight:600;">Weekly</span>', weekly_body)
+        self.assertIn("Every 3 days · Weekly (current)", weekly_text)
+        self.assertIn("· weekly", weekly_body)
+
+    def test_normalizes_company_casing_locations_and_req_prefixes(self):
+        job = {
+            "id": 4, "company": "LYFT", "role": "815003-105:Data Science Intern (Summer 2027)",
+            "location": "US, CA, Santa Clara", "link": "https://boards.greenhouse.io/lyft/jobs/1",
+            "date": "0", "type": "internship", "season": "searchtern", "category": "Data/ML/AI",
+            "visa_sponsor": True, "compensation": "$55/hr",
+        }
+        _, _, body, _ = foryou.render_email([(job, ["AI / Machine Learning"])], "token")
+        self.assertNotIn("815003-105:", body)
+        self.assertIn("Lyft · Santa Clara, CA", body)
+        self.assertIn("New today · Summer 2027 · AI / ML · H-1B · $55/hr", body)
+        self.assertIn("Matches your AI / Machine Learning preference.", body)
+        self.assertEqual(foryou._clean_location("Menlo Park, California, United States"), "Menlo Park, CA")
+        self.assertEqual(foryou._clean_location("Fremont, CA, United States"), "Fremont, CA")
+        self.assertEqual(foryou._clean_location("California San Francisco"), "San Francisco, CA")
+        self.assertEqual(foryou._clean_location("New York, NY"), "New York, NY")
+        self.assertEqual(foryou._clean_location("New York, New York"), "New York, NY")
+        self.assertEqual(foryou._clean_location("Washington, DC"), "Washington, DC")
+        self.assertEqual(foryou._clean_location("Washington DC"), "Washington, DC")
+        self.assertEqual(foryou._clean_location("New York City"), "New York City")
+        self.assertEqual(foryou._clean_role("815003-105:Summer Intern"), "Summer Intern")
+        self.assertEqual(foryou._normalize_company("META"), "Meta")
+        self.assertEqual(foryou._normalize_company("IBM"), "IBM")
 
 
 class PreferenceLinkTests(unittest.TestCase):
@@ -132,7 +200,7 @@ class PreferenceLinkTests(unittest.TestCase):
             [({"company": "Acme", "role": "SWE Intern", "location": "NYC", "link": "https://x"}, ["SWE"])],
             "token",
         )
-        self.assertIn(f"Change preferences: {FOR_YOU_URL}?", text)
+        self.assertIn(f"Edit preferences: {FOR_YOU_URL}?", text)
         self.assertIn(f'href="{FOR_YOU_URL}?', body)
 
     def test_email_links_carry_utm_and_rfc8058_header(self):
@@ -502,6 +570,8 @@ class SmtpTests(unittest.TestCase):
         self.assertEqual(msg["From"], SMTP_ENV["DIGEST_FROM"])
         self.assertEqual(msg["To"], "a@example.com")
         self.assertEqual(msg["Subject"], "Subject")
+        self.assertTrue(msg["Date"])
+        self.assertTrue(msg["Message-ID"].endswith("@searchtern.net>"))
         self.assertEqual(msg["List-Unsubscribe"], "<https://unsub>")
         self.assertEqual(msg["List-Unsubscribe-Post"], "List-Unsubscribe=One-Click")
         self.assertEqual(sink["host"], "smtp.example.com")
@@ -565,6 +635,23 @@ class PreferenceTests(unittest.TestCase):
         prefs = foryou.sanitize_prefs({"remoteOk": True})
         self.assertEqual(len(foryou.best_matches([job], prefs)), 1)
         self.assertEqual(foryou.best_matches([job], prefs, {foryou.fingerprint(job)}), [])
+
+    def test_best_matches_prefers_diverse_companies_and_never_triples_one(self):
+        def job(company, role, days):
+            return {"company": company, "role": role, "location": "NYC", "link": "https://x", "date": str(days)}
+
+        jobs = [
+            job("IBM", "AI Intern 1", 0), job("IBM Inc", "AI Intern 2", 0), job("IBM Corporation", "AI Intern 3", 0),
+            job("Acme", "SWE Intern", 1), job("Beta", "ML Intern", 2),
+        ]
+        prefs = foryou.sanitize_prefs({"remoteOk": True})
+        matches, total = foryou.best_matches(jobs, prefs, limit=5, with_total=True)
+        companies = [j["company"] for j, _ in matches]
+        self.assertEqual(total, 5)
+        self.assertEqual({c for c in companies if not c.startswith("IBM")}, {"Acme", "Beta"})
+        self.assertEqual(sum(1 for c in companies if c.startswith("IBM")), foryou._MAX_PER_COMPANY)
+        self.assertIn("Acme", companies)
+        self.assertIn("Beta", companies)
 
 
 class PeriodKeyTests(unittest.TestCase):
