@@ -24,6 +24,15 @@ export const SAMPLE_TRACKED: Record<JobStatus, TrackedJob[]> = {
   Rejected: [
     { id: "r1", company: "ManTech", role: "Junior Software Developer", location: "St Inigoes, MD", status: "Rejected", dateAdded: isoDaysAgo(26), dateApplied: isoDaysAgo(24) },
   ],
+  OA: [
+    { id: "oa1", company: "Figma", role: "Product Design Intern", location: "New York, NY", status: "OA", dateAdded: isoDaysAgo(10), dateApplied: isoDaysAgo(8) },
+  ],
+  Ghosted: [
+    { id: "g1", company: "Oracle", role: "Cloud Engineer Early Career", location: "Austin, TX", status: "Ghosted", dateAdded: isoDaysAgo(40), dateApplied: isoDaysAgo(38) },
+  ],
+  Withdrawn: [
+    { id: "w1", company: "IBM", role: "Data Analyst Intern", location: "Remote", status: "Withdrawn", dateAdded: isoDaysAgo(30), dateApplied: isoDaysAgo(28) },
+  ],
 };
 
 export const SAMPLE_BOARD_ORDER: JobStatus[] = ["Saved", "Applied", "Interview", "Offer", "Rejected"];
@@ -139,6 +148,9 @@ export const SAMPLE_ACTIVITY = [
 export const TRACKER_STAGES: JobStatus[] = ["Saved", "Applied", "Interview", "Offer", "Rejected"];
 
 export const STAGE_COPY: Record<JobStatus, string> = {
+  OA: "OA / Screen",
+  Ghosted: "Ghosted",
+  Withdrawn: "Withdrawn",
   Saved: "Save a role from the job board and it lands in Saved, with its link and location intact.",
   Applied: "When you submit the application, move the card to Applied and keep the date with it.",
   Interview: "Interviews go in their own column, so you always know what needs prep this week.",

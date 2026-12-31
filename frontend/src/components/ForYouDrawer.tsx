@@ -34,7 +34,7 @@ function gradLabel(ym: string) {
 }
 
 /** Mirrors backend/foryou.py's render_email: the user's top `count` matches. */
-function EmailPreview({ matches, count, to, cadence }: { matches: Match<FeedJob>[]; count: number; to: string; cadence: '3days' | 'weekly' }) {
+function EmailPreview({ matches, count, to }: { matches: Match<FeedJob>[]; count: number; to: string }) {
   const picked = matches.slice(0, count)
   if (!picked.length) return <p className="fy-muted">No match to send yet. Your next email goes out when one appears.</p>
   const subject = picked.length === 1
@@ -58,7 +58,7 @@ function EmailPreview({ matches, count, to, cadence }: { matches: Match<FeedJob>
             <span className="fy-email-btn">View &amp; apply</span>
           </div>
         ))}
-        <p className="fy-email-foot">You're getting this because you turned on match emails ({cadence === 'weekly' ? 'once a week' : 'about every 3 days'}). Unsubscribe</p>
+        <p className="fy-email-foot">You're getting this because you turned on match emails (once a week). Unsubscribe</p>
       </div>
     </div>
   )
@@ -213,7 +213,7 @@ export default function ForYouDrawer({ opened, onClose, matches, loading }: Prop
             </div>
           </div>
 
-          {previewOpen && <EmailPreview matches={matches} count={profile.dailyCount} to={digestTo} cadence={profile.digestCadence} />}
+          {previewOpen && <EmailPreview matches={matches} count={profile.dailyCount} to={digestTo} />}
 
           <p className="fy-muted fy-drawer-count">
             {loading ? 'Finding matches…' : `${matches.length.toLocaleString()}${matches.length === 200 ? '+' : ''} of the latest listings match your profile, best first.`}

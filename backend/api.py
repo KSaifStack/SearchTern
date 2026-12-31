@@ -855,7 +855,7 @@ def agent_tracker(
         return {"jobs": [], "note": f"Tracker read failed: {e}"}
 
 
-_TRACKER_STATUSES = ("Saved", "Applied", "Interview", "Offer", "Rejected")
+_TRACKER_STATUSES = ("Saved", "Applied", "OA", "Interview", "Offer", "Rejected", "Ghosted", "Withdrawn")
 
 def _job_fingerprint(company, role, location):
     """Content-based fingerprint matching the frontend makeJobFingerprint().
@@ -1028,8 +1028,8 @@ def agent_propose(
         raise HTTPException(status_code=400, detail=f"tool must be one of {read_db.AGENT_TOOLS}.")
     if not isinstance(body, dict) or not body.get("company") or not body.get("role"):
         raise HTTPException(status_code=400, detail="payload must include company and role.")
-    if tool == "update_status" and body.get("status") not in ("Saved", "Applied", "Interview", "Offer", "Rejected"):
-        raise HTTPException(status_code=400, detail="payload.status must be one of Saved/Applied/Interview/Offer/Rejected.")
+    if tool == "update_status" and body.get("status") not in _TRACKER_STATUSES:
+        raise HTTPException(status_code=400, detail=f"payload.status must be one of {'/'.join(_TRACKER_STATUSES)}.")
 
     policy_action, policy = read_db.evaluate_agent_proposal(user_id, tool, body)
     if policy_action == "block":

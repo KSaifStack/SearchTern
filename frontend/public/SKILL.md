@@ -54,7 +54,7 @@ Returns live listings and new-grad roles from the board. Read-only, and the only
 GET /agent/tracker
 ```
 
-Returns the user's saved jobs with their current status (`Saved`, `Applied`, `Interview`, `Offer`, `Rejected`), plus links.
+Returns the user's saved jobs with their current status (`Saved`, `Applied`, `OA`, `Interview`, `Offer`, `Rejected`, `Ghosted`, `Withdrawn`), plus links.
 
 ### Read the synced resume
 
