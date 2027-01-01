@@ -101,6 +101,7 @@
 }
 .settings-btn-secondary:hover {
     background-color: var(--hover-bg);
+    color: var(--text-dark);
 }
 
 .settings-btn-ghost {
@@ -110,6 +111,7 @@
 }
 .settings-btn-ghost:hover {
     background-color: var(--menu-hover-bg);
+    color: var(--text-dark);
 }
 
 .settings-btn-danger {
@@ -119,6 +121,7 @@
 }
 .settings-btn-danger:hover {
     background-color: #fbeae8;
+    color: #c0392b;
 }
 
 /* Drop the global green glow/overlay that every <button> gets on hover. */

@@ -156,8 +156,9 @@
 
 .landing-cta-secondary:hover {
   transform: translateY(-2px);
+  background: var(--button-hover-color);
   border-color: color-mix(in srgb, var(--accent-color) 70%, transparent);
-  color: var(--accent-color);
+  color: #fff;
 }
 
 /* ── Product walkthrough sections ── */
@@ -1243,9 +1244,15 @@
   margin-top: 1.75rem;
 }
 
+.lp-mobile-tabs {
+  display: none;
+}
+
 .landing-company-marquee {
   width: 100%;
   overflow: hidden;
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 8%, #000 92%, transparent);
+  mask-image: linear-gradient(to right, transparent, #000 8%, #000 92%, transparent);
 }
 
 .landing-company-track {
@@ -1489,6 +1496,19 @@
 
 .lp-product .tracker-card button:hover {
   color: var(--accent-color);
+}
+
+.lp-product .lp-clear:hover {
+  color: var(--accent-color);
+}
+
+.lp-product .lp-agent-reset:hover {
+  color: var(--text-dark);
+}
+
+.lp-product .lp-tracker-view-btn:hover {
+  background: transparent;
+  color: var(--text-dark);
 }
 
 .lp-product .lp-agent-approve:hover {
@@ -2418,18 +2438,40 @@
   }
 
   .landing-title {
-    font-size: clamp(2.75rem, 12vw, 4rem);
-    line-height: 1.02;
+    font-size: clamp(2.55rem, 11vw, 3.6rem);
+    line-height: 1.03;
+    margin: 0.5rem 0 0.9rem;
   }
 
   .landing-subtitle {
-    font-size: 1.08rem;
-    line-height: 1.7;
+    font-size: 1rem;
+    line-height: 1.62;
+  }
+
+  .landing-cta-group {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.6rem;
+    width: 100%;
+    margin-top: 1.35rem;
+  }
+
+  .landing-cta {
+    padding: 0.78rem 0.75rem;
+    font-size: 0.92rem;
+    white-space: nowrap;
+    text-align: center;
   }
 
   .landing-cta-banner-inner {
     flex-direction: column;
-    align-items: flex-start;
+    align-items: stretch;
+    gap: 1.25rem;
+    padding: 1.5rem 1.3rem;
+  }
+
+  .landing-cta-banner-inner .landing-cta-group {
+    margin-top: 0.2rem;
   }
 
   .lp-job-grid-three {
@@ -2492,10 +2534,52 @@
     padding-top: 0;
   }
 
-  /* Bounded height so the preview does not fill the whole screen. Short
-     phones get a smaller window (see max-height query). */
+  .lp-mobile-tabs {
+    display: flex;
+    gap: 0.35rem;
+    overflow-x: auto;
+    padding: 0 0 0.65rem;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .lp-mobile-tabs::-webkit-scrollbar {
+    display: none;
+  }
+
+  .lp-mobile-tab {
+    flex: 0 0 auto;
+    min-height: 36px;
+    padding: 0.4rem 0.8rem;
+    border: 1px solid color-mix(in srgb, var(--font-color) 14%, transparent);
+    border-radius: 999px;
+    background: var(--white);
+    color: var(--text-muted);
+    font: inherit;
+    font-size: 0.82rem;
+    font-weight: 600;
+    line-height: 1;
+    white-space: nowrap;
+    cursor: pointer;
+    box-shadow: none;
+  }
+
+  .lp-mobile-tab:hover {
+    color: var(--text-dark);
+    background: var(--white);
+    transform: none;
+    box-shadow: none;
+  }
+
+  .lp-mobile-tab.is-active {
+    border-color: var(--primary-green);
+    background: var(--primary-green-light);
+    color: var(--accent-color);
+  }
+
+  /* Bounded height so the preview stays easy to read and tap through. */
   .lp-product {
-    height: min(440px, 50svh);
+    height: min(460px, 56svh);
   }
 
   /* The panels scroll on a phone; let the page take over once a panel reaches
@@ -2555,8 +2639,21 @@
 
   .lp-panel-home .home-cockpit-strip {
     grid-template-columns: 1fr 1fr;
+    gap: 0.5rem;
+    margin-bottom: 0.6rem;
+    padding: 0.6rem 0.65rem;
+  }
+
+  .lp-panel-home .goal-sub,
+  .lp-panel-home .digest-sub,
+  .lp-panel-home .attention-breakdown {
+    font-size: 0.64rem;
+    line-height: 1.35;
+  }
+
+  .lp-panel-home .home-columns {
+    grid-template-columns: 1fr;
     gap: 0.55rem;
-    padding: 0.55rem 0.65rem;
   }
 
   .lp-panel-home .digest-tile {
@@ -2603,15 +2700,16 @@
   }
 
   .landing-footer-nav {
+    display: flex;
     flex-wrap: wrap;
-    gap: 0.25rem 1rem;
+    gap: 0 1.15rem;
   }
 
   .landing-footer-nav a {
     display: inline-flex;
     align-items: center;
-    min-height: 44px;
-    padding: 0.5rem 0;
+    min-height: 40px;
+    padding: 0.25rem 0;
   }
 
   .landing-differentiator a {

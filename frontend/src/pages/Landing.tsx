@@ -56,6 +56,8 @@ const FEATURES = [
   },
 ];
 
+const MOBILE_TABS = ["Home", "Listings", "Filters", "Weekly", "Tracker", "Agent"] as const;
+
 function Landing() {
   const { user } = useAuth();
   const [listingCount, setListingCount] = useState<number | null>(null);
@@ -74,8 +76,8 @@ function Landing() {
   }, []);
 
   // One scroll pass drives the active feature on desktop. On phones the page
-  // is normal flow: no pinned window and no scroll-linked tracker stage, so
-  // the stage buttons drive the demo.
+  // is normal flow and the tab bar drives the preview window, so scrolling
+  // never hijacks the panel the visitor selected.
   useEffect(() => {
     const reduce = prefersReducedMotion();
     const stacked = window.matchMedia("(max-width: 980px)");
@@ -83,6 +85,7 @@ function Landing() {
 
     const update = () => {
       frame = 0;
+      if (stacked.matches) return;
       const anchor = window.innerHeight * 0.35;
       let nextState = 0;
       featureRefs.current.forEach((node, index) => {
@@ -94,7 +97,7 @@ function Landing() {
       setState((prev) => (prev === nextState ? prev : nextState));
 
       const tracker = featureRefs.current[3];
-      if (tracker && !reduce && !stacked.matches) {
+      if (tracker && !reduce) {
         // The tracker stage keeps its own anchor so scrolling through the
         // tracker card still maps the same way to Applied → Offer.
         const stageAnchor = window.innerHeight * 0.62;
@@ -172,6 +175,20 @@ function Landing() {
 
           <div className="lp-visual">
             <div className="lp-visual-sticky">
+              <div className="lp-mobile-tabs" role="tablist" aria-label="Product preview sections">
+                {MOBILE_TABS.map((label, index) => (
+                  <button
+                    key={label}
+                    type="button"
+                    role="tab"
+                    aria-selected={state === index}
+                    className={`lp-mobile-tab${state === index ? " is-active" : ""}`}
+                    onClick={() => setState(index)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
               <ProductShowcase
                 state={state}
                 stage={TRACKER_STAGES[stageIndex]}
@@ -209,7 +226,7 @@ function Landing() {
       <section className="landing-trust-band" aria-label="SearchTern facts">
         <div className="landing-container">
           <h2 className="landing-trust-title">
-            Join <strong>thousands of students</strong> using SearchTern to manage their search and land roles at <strong>top companies</strong>
+            Join <strong>thousands of students</strong> using SearchTern to manage their search and land roles at <strong>top companies.</strong>
           </h2>
           <div className="landing-company-sources">
             <div className="landing-company-marquee" aria-label="FAANG+ companies">

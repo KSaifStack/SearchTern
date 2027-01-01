@@ -69,6 +69,7 @@
 .fy-drawer .mantine-CloseButton-root:hover,
 .fy-drawer button[data-variant]:not([data-variant="filled"]):not(.fy-link-btn):hover {
     background-color: var(--mantine-color-default-hover, var(--menu-hover-bg));
+    color: inherit;
 }
 
 /* Filled buttons must keep white text in every state. index.css sets

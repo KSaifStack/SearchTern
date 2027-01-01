@@ -236,6 +236,7 @@ button {
 
 button:hover:where(:not(:disabled)) {
     background-color: var(--button-hover-color);
+    color: #fff;
     transform: translateY(-1px);
     box-shadow: 0 3px 10px rgba(45, 122, 79, 0.3);
 }
