@@ -1,0 +1,104 @@
+name: Supabase Free Keep-Alive & R2 Backup
+
+on:
+  schedule:
+    - cron: "15 6 * * *" # Daily at 06:15 UTC (keeps Free DB awake + daily backup)
+  workflow_dispatch:
+
+concurrency:
+  group: supabase-backup
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  keepalive-and-backup:
+    name: Ping Supabase & back up public schema to private R2
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check required database secret
+        id: check
+        env:
+          DATABASE_URL: ${{ secrets.SUPABASE_DB_URL || secrets.DATABASE_URL }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BACKUP_BUCKET: ${{ secrets.R2_BACKUP_BUCKET || vars.R2_BACKUP_BUCKET }}
+        run: |
+          if [ -z "$DATABASE_URL" ]; then
+            echo "::error::DATABASE_URL secret is not set."
+            exit 1
+          fi
+          if [ -n "$R2_ACCOUNT_ID" ] && [ -n "$R2_ACCESS_KEY_ID" ] && [ -n "$R2_SECRET_ACCESS_KEY" ] && [ -n "$R2_BACKUP_BUCKET" ]; then
+            echo "r2_ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "r2_ready=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::R2 backup skipped (set R2_BACKUP_BUCKET variable/secret to enable private R2 backups — keep-alive still runs)."
+          fi
+
+      - name: Keep-alive ping (prevents 7-day Free plan pause)
+        env:
+          DATABASE_URL: ${{ secrets.SUPABASE_DB_URL || secrets.DATABASE_URL }}
+        run: |
+          docker run --rm -e DATABASE_URL postgres:17-alpine \
+            sh -c 'psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "SELECT 1 AS alive, now() AS checked_at;"'
+
+      - name: Dump public schema & upload to private Cloudflare R2 (never GitHub artifacts — repo is PUBLIC)
+        if: steps.check.outputs.r2_ready == 'true'
+        env:
+          DATABASE_URL: ${{ secrets.SUPABASE_DB_URL || secrets.DATABASE_URL }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BACKUP_BUCKET: ${{ secrets.R2_BACKUP_BUCKET || vars.R2_BACKUP_BUCKET }}
+          BACKUP_ENCRYPTION_KEY: ${{ secrets.BACKUP_ENCRYPTION_KEY }}
+        run: |
+          set -euo pipefail
+          DAY="$(date -u +%Y-%m-%d)"
+          DUMP_FILE="supabase-${DAY}.dump"
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "$TMP_DIR"' EXIT
+
+          # Dump public schema (tracked_jobs, digest profiles, etc.) using Postgres 17 client
+          docker run --rm -e DATABASE_URL -e DUMP_FILE="$DUMP_FILE" -v "$TMP_DIR:/out" postgres:17-alpine \
+            sh -c 'pg_dump --format=custom --no-owner --no-acl --schema=public --file="/out/${DUMP_FILE}" "$DATABASE_URL"'
+
+          UPLOAD_FILE="${TMP_DIR}/${DUMP_FILE}"
+          UPLOAD_KEY="supabase/daily/${DUMP_FILE}"
+
+          if [ -n "$BACKUP_ENCRYPTION_KEY" ]; then
+            echo "$BACKUP_ENCRYPTION_KEY" | gpg --batch --yes --passphrase-fd 0 \
+              --symmetric --cipher-algo AES256 --output "${UPLOAD_FILE}.gpg" "$UPLOAD_FILE"
+            rm -f "$UPLOAD_FILE"
+            UPLOAD_FILE="${UPLOAD_FILE}.gpg"
+            UPLOAD_KEY="${UPLOAD_KEY}.gpg"
+            echo "Encrypted backup with AES-256."
+          fi
+
+          # Check awscli availability (preinstalled on ubuntu-latest)
+          command -v aws >/dev/null 2>&1 || { echo "::error::aws CLI missing on runner"; exit 1; }
+
+          # Upload to private Cloudflare R2 (S3-compatible) via awscli
+          export AWS_ACCESS_KEY_ID="$R2_ACCESS_KEY_ID"
+          export AWS_SECRET_ACCESS_KEY="$R2_SECRET_ACCESS_KEY"
+          export AWS_DEFAULT_REGION="auto"
+          ENDPOINT="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
+
+          aws s3 cp "$UPLOAD_FILE" "s3://${R2_BACKUP_BUCKET}/${UPLOAD_KEY}" \
+            --endpoint-url "$ENDPOINT" --only-show-errors
+          echo "Uploaded ${UPLOAD_KEY} ($(du -h "$UPLOAD_FILE" | cut -f1))."
+
+          # Prune daily backups older than 30 days to stay well inside R2 free 10 GB tier
+          CUTOFF="$(date -u -d '30 days ago' +%Y-%m-%d)"
+          aws s3 ls "s3://${R2_BACKUP_BUCKET}/supabase/daily/" --endpoint-url "$ENDPOINT" \
+            | awk '{print $4}' \
+            | while read -r key; do
+                [ -z "$key" ] && continue
+                d="$(echo "$key" | sed -nE 's/^supabase-([0-9]{4}-[0-9]{2}-[0-9]{2})\.dump(\.gpg)?$/\1/p')"
+                if [ -n "$d" ] && [[ "$d" < "$CUTOFF" ]]; then
+                  aws s3 rm "s3://${R2_BACKUP_BUCKET}/supabase/daily/${key}" --endpoint-url "$ENDPOINT" --only-show-errors
+                  echo "Pruned old backup: ${key}"
+                fi
+              done
