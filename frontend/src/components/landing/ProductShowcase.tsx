@@ -1,32 +1,39 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Divider, RingProgress, Text } from "@mantine/core";
+import { Text } from "@mantine/core";
 import {
   ArrowClockwise,
   ArrowSquareOut,
   BookmarkSimple,
+  ChartBar,
   Check,
   Clock,
+  EnvelopeSimple,
   FunnelSimple,
+  ListBullets,
   PaperPlaneTilt,
   Robot,
   Sparkle,
+  Table,
   X,
 } from "@phosphor-icons/react";
 import { CompanyFavicon } from "../CompanyFavicon";
 import { JobCard } from "../JobCard";
-import { STATUS_COLORS } from "../../utils/jobStatus";
+import { STATUS_COLORS, statusLabel } from "../../utils/jobStatus";
 import type { JobStatus, TrackedJob } from "../TrackerContext";
 import { getSecondsUntilNextHour } from "../../services/internshipmanager";
 import { prefersReducedMotion } from "./useInView";
 import { DemoJobCard } from "./DemoJobCard";
 import "../../styles/Home.css";
 import {
+  CLOSED_STAGE_SUMMARY,
   DEMO_CATEGORIES,
   DEMO_MOVE_JOB,
   EMPTY_FILTERS,
   RECENCY_OPTIONS,
   SAMPLE_ACTIVITY,
   SAMPLE_BOARD_ORDER,
+  SAMPLE_FOR_YOU_MATCHES,
+  SAMPLE_FUNNEL,
   SAMPLE_LISTINGS,
   SAMPLE_TRACKED,
   STAGE_COPY,
@@ -109,104 +116,88 @@ function Panel({
   );
 }
 
-// ── 1. Home ────────────────────────────────────────────────────────────────
-// Same markup and stylesheet as the signed-in Home page. The real page reads
-// the visitor's tracker and live listings, so the window renders it with the
-// sample workspace instead of mounting the authenticated component.
-const RING_COLORS: Record<JobStatus, string> = {
-  Saved: "#868e96",
-  Applied: "#228be6",
-  OA: "#06b6d4",
-  Interview: "#fab005",
-  Offer: "#40c057",
-  Rejected: "#fa5252",
-  Ghosted: "#64748b",
-  Withdrawn: "#a855f7",
-};
-
+// ── 1. Home cockpit ────────────────────────────────────────────────────────
+// Mirrors the reworked signed-in Home cockpit (weekly goal, streak, attention
+// queue, weekly match email toggle, For You Picks, and recent activity).
 function HomePanel({ active, listingCount }: { active: boolean; listingCount: number | null }) {
   const live = useCycle(active, SAMPLE_ACTIVITY.length, 2600);
-  const counts = SAMPLE_BOARD_ORDER.map((status) => ({
-    status,
-    count: SAMPLE_TRACKED[status].length,
-  }));
-  const totalTracked = counts.reduce((total, entry) => total + entry.count, 0);
-  const ringData = counts
-    .filter((entry) => entry.count > 0)
-    .map((entry) => ({
-      value: Math.round((entry.count / totalTracked) * 100),
-      color: RING_COLORS[entry.status],
-      tooltip: `${entry.status}: ${entry.count}`,
-    }));
-  const addedToday = SAMPLE_LISTINGS.filter((listing) => listing.daysAgo === 0).length;
-  const recent = SAMPLE_LISTINGS.slice(0, 6);
+  const [digestOn, setDigestOn] = useState(true);
+  const picks = SAMPLE_FOR_YOU_MATCHES.slice(0, 5);
 
   return (
-    <Panel active={active} className="lp-panel-home" label="SearchTern home screen">
+    <Panel active={active} className="lp-panel-home" label="SearchTern home dashboard">
       <div className="home-layout">
-        <section className="feature stat-bar">
-          <div className="stat-item">
-            <Text className="stat-item-title" c="dimmed" size="xs" fw={600} mb={6}>Total Listings</Text>
-            <Text className="stat-item-value" fw={800} c="var(--text-dark)">
-              {listingCount !== null ? listingCount.toLocaleString() : "—"}
-            </Text>
+        <section className="feature home-cockpit-strip" aria-label="Today summary preview">
+          <div className="cockpit-tile goal-tile">
+            <div className="cockpit-tile-label">Weekly goal</div>
+            <div className="goal-line">
+              <span className="goal-count">3</span>
+              <span className="goal-of">/ 5</span>
+              <span className="goal-unit">applied</span>
+            </div>
+            <div className="goal-progress" aria-hidden="true">
+              <span className="goal-progress-fill" style={{ width: "60%" }} />
+            </div>
+            <div className="goal-sub">
+              2 more to hit goal<span className="goal-dot">·</span>4 day streak
+            </div>
           </div>
-          <Divider orientation="vertical" className="stat-divider" />
-          <div className="stat-item">
-            <Text className="stat-item-title" c="dimmed" size="xs" fw={600} mb={6}>Added Today</Text>
-            <Text className="stat-item-value" fw={800} c="var(--text-dark)">{addedToday}</Text>
+
+          <div className="cockpit-tile attention-tile">
+            <div className="cockpit-tile-label">Needs attention</div>
+            <div className="goal-line">
+              <span className="goal-count">2</span>
+              <span className="goal-unit">items today</span>
+            </div>
+            <div className="attention-breakdown">
+              <span className="attention-hot">1 overdue follow-up</span>
+              <span>1 next step this week</span>
+            </div>
           </div>
-          <Divider orientation="vertical" className="stat-divider" />
-          <div className="stat-item">
-            <Text className="stat-item-title" c="dimmed" size="xs" fw={600} mb={6}>Tracked Apps</Text>
-            <Text className="stat-item-value" fw={800} c="var(--text-dark)">{totalTracked}</Text>
-          </div>
-          <div className="stat-ring-container">
-            <RingProgress
-              size={92}
-              thickness={9}
-              roundCaps
-              sections={ringData}
-              label={
-                <div className="stat-ring-label">
-                  <Text fw={800} size="md" lh={1}>{totalTracked}</Text>
-                  <Text c="dimmed" size="xs" fw={700} mt={2}>Total</Text>
-                </div>
-              }
-            />
-            <div className="stat-ring-legend">
-              {counts.map((entry) => (
-                <div className="stat-ring-legend-item" key={entry.status}>
-                  <div
-                    className="stat-ring-legend-dot"
-                    style={{ backgroundColor: RING_COLORS[entry.status] }}
-                  />
-                  <Text size="xs" c="dimmed" fw={600}>{entry.status}: {entry.count}</Text>
-                </div>
-              ))}
+
+          <div className="cockpit-tile digest-tile">
+            <div className="cockpit-tile-label">Match emails</div>
+            <div className="digest-segment" role="group" aria-label="Match email cadence preview">
+              <button
+                type="button"
+                className={`digest-option${!digestOn ? " active" : ""}`}
+                onClick={() => setDigestOn(false)}
+              >
+                Off
+              </button>
+              <button
+                type="button"
+                className={`digest-option${digestOn ? " active" : ""}`}
+                onClick={() => setDigestOn(true)}
+              >
+                Weekly
+              </button>
+            </div>
+            <div className="digest-sub">
+              {digestOn
+                ? "Top matches delivered weekly."
+                : "Match emails are off."}
             </div>
           </div>
         </section>
 
         <div className="home-columns">
-          <section className="feature home-card" aria-label="Recent jobs">
+          <section className="feature home-card" aria-label="For You Picks">
             <div className="home-card-header">
-              <Text className="home-card-title" fw={700}>Recent Jobs</Text>
-              <span className="home-card-link">View all →</span>
+              <Text className="home-card-title" fw={700}>For You Picks</Text>
+              <span className="home-card-link">
+                {listingCount !== null ? `${listingCount.toLocaleString()} live →` : "View matches →"}
+              </span>
             </div>
-            {recent.map((listing) => (
-              <div className="recent-job-row" key={`${listing.company}-${listing.role}`}>
-                <div className="recent-job-company-container">
-                  <img
-                    src={`https://www.google.com/s2/favicons?domain=${listing.company.replace(/[^a-zA-Z0-9]/g, "").toLowerCase()}.com&sz=32`}
-                    className="recent-job-company-icon"
-                    alt=""
-                    onError={(event) => { event.currentTarget.style.display = "none"; }}
-                  />
-                  <span className="recent-job-company">{listing.company}</span>
+            {picks.map((pick) => (
+              <div className="lp-pick-row" key={`${pick.company}-${pick.role}`}>
+                <CompanyFavicon company={pick.company} />
+                <div className="lp-pick-body">
+                  <span className="lp-pick-company">{pick.company}</span>
+                  <span className="lp-pick-role">{pick.role}</span>
                 </div>
-                <span className="recent-job-role">{listing.role}</span>
-                <span className="recent-job-location">{listing.location}</span>
+                <span className="lp-pick-match">{pick.match}</span>
+                <BookmarkSimple size={14} weight="regular" className="lp-pick-save" />
               </div>
             ))}
           </section>
@@ -532,78 +523,84 @@ function FiltersPanel({ active }: { active: boolean }) {
   );
 }
 
-// ── 4. Fresh listings ──────────────────────────────────────────────────────
-function FreshPanel({ active, countdown }: { active: boolean; countdown: string }) {
-  const [order, setOrder] = useState<"newest" | "oldest">("newest");
-  const arrive = useCycle(active, SAMPLE_LISTINGS.length, 2800);
-
-  // A different listing lands at the top of the feed each cycle, so the board
-  // looks like it is still pulling in postings rather than sitting still.
-  const incoming = SAMPLE_LISTINGS[arrive];
-  const sorted = [...SAMPLE_LISTINGS].sort((a, b) =>
-    order === "newest" ? a.daysAgo - b.daysAgo : b.daysAgo - a.daysAgo,
-  );
-  const newestFirst = order === "newest";
-  const rows = newestFirst
-    ? [incoming, ...sorted.filter((listing) => listing !== incoming)].slice(0, 6)
-    : sorted.slice(0, 6);
+// ── 4. For You & weekly match emails ───────────────────────────────────────
+function ForYouPanel({ active, countdown }: { active: boolean; countdown: string }) {
+  const [count, setCount] = useState(5);
+  const shown = SAMPLE_FOR_YOU_MATCHES.slice(0, Math.min(SAMPLE_FOR_YOU_MATCHES.length, count));
+  const extraCount = Math.max(0, count - shown.length);
 
   return (
-    <Panel active={active} className="lp-panel-fresh" label="Fresh listings">
-      <div className="lp-fresh">
-        <div className="lp-fresh-head">
-          <div className="lp-fresh-status">
-            <span className="lp-fresh-pulse" aria-hidden="true" />
-            <span>Refreshes in: {countdown}</span>
+    <Panel active={active} className="lp-panel-foryou" label="For You weekly match emails">
+      <div className="lp-fy-wrap">
+        <div className="lp-fy-controls">
+          <div className="lp-fy-title">
+            <Sparkle size={15} weight="fill" /> For You digest
           </div>
-          <button
-            type="button"
-            className="sort_btn"
-            onClick={() => setOrder((prev) => (prev === "newest" ? "oldest" : "newest"))}
-            aria-label={`Sorted ${order} first — switch order`}
-          >
-            ⇅ {order === "newest" ? "Newest" : "Oldest"}
-          </button>
+          <div className="lp-fy-count-ctrl">
+            <label htmlFor="lp-fy-range" className="lp-fy-count-label">
+              {count} match{count === 1 ? "" : "es"} / week
+            </label>
+            <input
+              id="lp-fy-range"
+              type="range"
+              min={1}
+              max={14}
+              value={count}
+              onChange={(event) => setCount(Number(event.target.value))}
+            />
+          </div>
         </div>
 
-        <ul className="lp-fresh-list">
-          {rows.map((listing, index) => {
-            const fresh = newestFirst && index === 0;
-            return (
-              <li
-                className={`lp-fresh-row${fresh ? " is-new" : ""}`}
-                key={`${listing.company}-${listing.role}${fresh ? `-${arrive}` : ""}`}
-              >
-                <CompanyFavicon company={listing.company} />
-                <div className="lp-fresh-body">
-                  <span className="lp-fresh-role">{listing.role}</span>
-                  <span className="lp-fresh-meta">
-                    {listing.company} · {listing.location} · {listing.type}
+        <div className="lp-fy-email">
+          <div className="lp-fy-email-top">
+            <div className="lp-fy-email-meta">
+              <span className="lp-fy-email-from">
+                <EnvelopeSimple size={14} weight="bold" /> matches@searchtern.net
+              </span>
+              <span className="lp-fy-email-badge">Weekly</span>
+            </div>
+            <div className="lp-fy-email-subject">
+              Your {count} top internship {count === 1 ? "match" : "matches"} this week
+            </div>
+            <div className="lp-fy-email-sub">
+              SWE &amp; Data · Summer 2027 · Remote &amp; US · Next refresh in {countdown}
+            </div>
+          </div>
+
+          <ul className="lp-fy-list">
+            {shown.map((item) => (
+              <li className="lp-fy-row" key={`${item.company}-${item.role}`}>
+                <CompanyFavicon company={item.company} />
+                <div className="lp-fy-row-body">
+                  <span className="lp-fy-row-role">{item.role}</span>
+                  <span className="lp-fy-row-meta">
+                    {item.company} · {item.location} · {item.posted}
+                    {item.visa ? " · H-1B sponsor" : ""}
                   </span>
                 </div>
-                <span className={`lp-fresh-date${listing.daysAgo === 0 ? " is-today" : ""}`}>
-                  {fresh && <span className="lp-fresh-new">New</span>}
-                  {listing.daysAgo === 0 ? "Posted today" : postedLabel(listing.daysAgo)}
-                </span>
-                <ArrowSquareOut size={14} weight="bold" className="lp-fresh-open" />
+                <span className="lp-fy-score">{item.match}</span>
               </li>
-            );
-          })}
-        </ul>
+            ))}
+            {extraCount > 0 && (
+              <li className="lp-fy-more">
+                + {extraCount} more ranked match{extraCount === 1 ? "" : "es"} in your weekly email
+              </li>
+            )}
+          </ul>
 
-        <p className="lp-fresh-note">
-          Listings are pulled from company career systems and refreshed hourly. Always confirm the
-          details on the employer's site.
-        </p>
+          <div className="lp-fy-email-foot">
+            Sent once a week, only when there&apos;s a new match. Unsubscribe any time.
+          </div>
+        </div>
       </div>
     </Panel>
   );
 }
 
 // ── 5. Application tracker ─────────────────────────────────────────────────
-// The sample application loops through the happy path. Rejected is left out:
-// the demo card has no home there, so it would blink out of the board.
-const LOOP_STAGES: JobStatus[] = TRACKER_STAGES.filter((status) => status !== "Rejected");
+const LOOP_STAGES: JobStatus[] = TRACKER_STAGES;
+type TrackerView = "board" | "list" | "chart";
+
 function TrackerPanel({
   active,
   stage,
@@ -620,6 +617,7 @@ function TrackerPanel({
   const reduce = prefersReducedMotion();
   const stageRef = useRef(stage);
   const touched = useRef(false);
+  const [view, setView] = useState<TrackerView>("board");
 
   useEffect(() => {
     stageRef.current = stage;
@@ -628,8 +626,8 @@ function TrackerPanel({
   // While the tracker is on screen the sample application keeps moving through
   // the workflow. Picking a stage by hand pauses the loop.
   useEffect(() => {
-    if (!active) {
-      touched.current = false;
+    if (!active || view !== "board") {
+      if (!active) touched.current = false;
       return;
     }
     if (reduce) return;
@@ -640,12 +638,11 @@ function TrackerPanel({
       onStageTick(TRACKER_STAGES.indexOf(next));
     }, 2400);
     return () => window.clearInterval(id);
-  }, [active, reduce, onStageTick]);
+  }, [active, view, reduce, onStageTick]);
 
-  // The columns are wider than the window, so keep the active one in view as
-  // the application moves across the workflow. On phones only about two
-  // columns fit, so centre the active one instead of pinning it to the edge.
+  // Keep the active column in view as the application moves across the board.
   useEffect(() => {
+    if (view !== "board") return;
     const viewport = viewportRef.current;
     const column = viewport?.querySelector<HTMLElement>(".tracker-column-wrapper.is-active");
     if (!viewport || !column) return;
@@ -657,72 +654,172 @@ function TrackerPanel({
       left: Math.max(0, left),
       behavior: reduce ? "auto" : "smooth",
     });
-  }, [stage, reduce]);
+  }, [stage, view, reduce]);
+
+  const listRows = SAMPLE_BOARD_ORDER.flatMap((status) => board[status]).slice(0, 6);
 
   return (
     <Panel active={active} className="lp-panel-tracker" label="Application tracker">
-      <div className="lp-steps" role="group" aria-label="Application stages">
-        {TRACKER_STAGES.map((status, index) => (
+      <div className="lp-tracker-topbar">
+        <div className="lp-tracker-views" role="group" aria-label="Tracker view mode">
           <button
-            key={status}
             type="button"
-            className={`lp-step${status === stage ? " is-active" : ""}`}
-            aria-pressed={status === stage}
-            onClick={() => {
-              touched.current = true;
-              onStage(index);
-            }}
+            className={`lp-tracker-view-btn${view === "board" ? " is-active" : ""}`}
+            onClick={() => setView("board")}
           >
-            <span className="lp-step-dot" style={{ backgroundColor: STATUS_COLORS[status] }} aria-hidden="true" />
-            <span className="lp-step-label">{status}</span>
-            <span className="lp-step-count">{board[status].length}</span>
+            <Table size={13} weight="bold" /> Board
           </button>
-        ))}
+          <button
+            type="button"
+            className={`lp-tracker-view-btn${view === "list" ? " is-active" : ""}`}
+            onClick={() => setView("list")}
+          >
+            <ListBullets size={13} weight="bold" /> List
+          </button>
+          <button
+            type="button"
+            className={`lp-tracker-view-btn${view === "chart" ? " is-active" : ""}`}
+            onClick={() => setView("chart")}
+          >
+            <ChartBar size={13} weight="bold" /> Funnel
+          </button>
+        </div>
+        <span className="lp-tracker-csv-chip">CSV import/export</span>
       </div>
 
-      <p className="lp-stage-caption">
-        <strong>{stage}</strong> — {STAGE_COPY[stage]}
-      </p>
+      {view === "board" && (
+        <>
+          <div className="lp-steps" role="group" aria-label="Application stages">
+            {TRACKER_STAGES.map((status, index) => (
+              <button
+                key={status}
+                type="button"
+                className={`lp-step${status === stage ? " is-active" : ""}`}
+                aria-pressed={status === stage}
+                onClick={() => {
+                  touched.current = true;
+                  onStage(index);
+                }}
+              >
+                <span className="lp-step-dot" style={{ backgroundColor: STATUS_COLORS[status] }} aria-hidden="true" />
+                <span className="lp-step-label">{statusLabel(status)}</span>
+                <span className="lp-step-count">{board[status].length}</span>
+              </button>
+            ))}
+          </div>
 
-      <div className="lp-board-viewport" ref={viewportRef}>
-        {/* Read-only preview: inert keeps the real cards from firing actions. */}
-        <div className="tracker-board" inert>
-          {SAMPLE_BOARD_ORDER.map((status) => (
-            <div
-              key={status}
-              className={`tracker-column-wrapper${status === stage ? " is-active" : ""}`}
-            >
-              <div className="tracker-column">
-                <div className="column-header">
-                  <span style={{ color: STATUS_COLORS[status] }}>{status}</span>
-                  <span
-                    className="column-count"
-                    style={{ backgroundColor: `${STATUS_COLORS[status]}22`, color: STATUS_COLORS[status] }}
-                  >
-                    {board[status].length}
-                  </span>
-                </div>
+          <p className="lp-stage-caption">
+            <strong>{statusLabel(stage)}</strong>: {STAGE_COPY[stage]}
+          </p>
 
-                {board[status].map((job) =>
-                  job.id === DEMO_MOVE_JOB.id ? (
-                    <div className="lp-moved-card" key={`${job.id}-${stage}`}>
-                      <JobCard job={job} />
+          <div className="lp-board-viewport" ref={viewportRef}>
+            {/* Read-only preview: inert keeps the real cards from firing actions. */}
+            <div className="tracker-board" inert>
+              {SAMPLE_BOARD_ORDER.map((status) => (
+                <div
+                  key={status}
+                  className={`tracker-column-wrapper${status === stage ? " is-active" : ""}`}
+                >
+                  <div className="tracker-column">
+                    <div className="column-header">
+                      <span style={{ color: STATUS_COLORS[status] }}>{statusLabel(status)}</span>
+                      <span
+                        className="column-count"
+                        style={{ backgroundColor: `${STATUS_COLORS[status]}22`, color: STATUS_COLORS[status] }}
+                      >
+                        {board[status].length}
+                      </span>
                     </div>
-                  ) : (
-                    <JobCard key={job.id} job={job} />
-                  ),
-                )}
 
-                {board[status].length === 0 && (
-                  <div className="lp-board-empty">
-                    {status === "Saved" ? "Drop jobs here to track later" : "No applications here"}
+                    {board[status].map((job) =>
+                      job.id === DEMO_MOVE_JOB.id ? (
+                        <div className="lp-moved-card" key={`${job.id}-${stage}`}>
+                          <JobCard job={job} />
+                        </div>
+                      ) : (
+                        <JobCard key={job.id} job={job} />
+                      ),
+                    )}
+
+                    {board[status].length === 0 && (
+                      <div className="lp-board-empty">
+                        {status === "Saved" ? "Drop jobs here to track later" : "No applications here"}
+                      </div>
+                    )}
                   </div>
-                )}
-              </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="lp-tracker-closed">
+            <span className="lp-tracker-closed-label">Closed stages:</span>
+            {CLOSED_STAGE_SUMMARY.map(({ status, count }) => (
+              <span className="lp-tracker-closed-pill" key={status}>
+                <span className="lp-step-dot" style={{ backgroundColor: STATUS_COLORS[status] }} aria-hidden="true" />
+                {statusLabel(status)} ({count})
+              </span>
+            ))}
+          </div>
+        </>
+      )}
+
+      {view === "list" && (
+        <div className="lp-tracker-list">
+          <div className="lp-tracker-list-head">
+            <span>Company</span>
+            <span>Role</span>
+            <span>Stage</span>
+          </div>
+          {listRows.map((job) => (
+            <div className="lp-tracker-list-row" key={job.id}>
+              <span className="lp-tracker-list-company">
+                <CompanyFavicon company={job.company} />
+                {job.company}
+              </span>
+              <span className="lp-tracker-list-role">{job.role}</span>
+              <span
+                className="lp-tracker-stage-pill"
+                style={{
+                  backgroundColor: `${STATUS_COLORS[job.status]}22`,
+                  color: STATUS_COLORS[job.status],
+                }}
+              >
+                {statusLabel(job.status)}
+              </span>
             </div>
           ))}
         </div>
-      </div>
+      )}
+
+      {view === "chart" && (
+        <div className="lp-tracker-funnel">
+          <div className="lp-tracker-funnel-head">
+            <span>Application funnel</span>
+            <span className="lp-tracker-share-chip">Shareable link</span>
+          </div>
+          <div className="lp-tracker-funnel-bars">
+            {SAMPLE_FUNNEL.map((row) => (
+              <div className="lp-funnel-row" key={row.status}>
+                <span className="lp-funnel-label">{statusLabel(row.status)}</span>
+                <div className="lp-funnel-track">
+                  <div
+                    className="lp-funnel-fill"
+                    style={{
+                      width: `${row.pct}%`,
+                      backgroundColor: STATUS_COLORS[row.status],
+                    }}
+                  />
+                </div>
+                <span className="lp-funnel-val">{row.count}</span>
+              </div>
+            ))}
+          </div>
+          <p className="lp-funnel-note">
+            Switch between Board, List, and a shareable Funnel chart anytime, complete with OA / Screen, Ghosted, and Withdrawn tracking.
+          </p>
+        </div>
+      )}
     </Panel>
   );
 }
@@ -813,7 +910,7 @@ function AgentPanel({ active }: { active: boolean }) {
             </span>
             <div>
               <span className="lp-agent-result-title">
-                Software Engineer Intern at Microsoft — {decision}
+                Software Engineer Intern at Microsoft: {decision}
               </span>
               <span className="lp-agent-result-body">
                 {decision === "approved"
@@ -876,7 +973,7 @@ export function ProductShowcase({
         <HomePanel active={state === 0} listingCount={listingCount} />
         <DiscoveryPanel active={state === 1} listingCount={listingCount} countdown={countdown} />
         <FiltersPanel active={state === 2} />
-        <FreshPanel active={state === 3} countdown={countdown} />
+        <ForYouPanel active={state === 3} countdown={countdown} />
         <TrackerPanel active={state === 4} stage={stage} onStage={onStage} onStageTick={onStageTick} />
         <AgentPanel active={state === 5} />
       </div>
