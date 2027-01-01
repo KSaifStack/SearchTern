@@ -156,8 +156,9 @@
 
 .landing-cta-secondary:hover {
   transform: translateY(-2px);
+  background: var(--button-hover-color);
   border-color: color-mix(in srgb, var(--accent-color) 70%, transparent);
-  color: var(--accent-color);
+  color: #fff;
 }
 
 /* ── Product walkthrough sections ── */
@@ -1243,9 +1244,15 @@
   margin-top: 1.75rem;
 }
 
+.lp-mobile-tabs {
+  display: none;
+}
+
 .landing-company-marquee {
   width: 100%;
   overflow: hidden;
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 8%, #000 92%, transparent);
+  mask-image: linear-gradient(to right, transparent, #000 8%, #000 92%, transparent);
 }
 
 .landing-company-track {
@@ -1311,7 +1318,7 @@
 
 .landing-differentiators-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: clamp(1rem, 3vw, 1.4rem);
 }
 
@@ -1491,6 +1498,19 @@
   color: var(--accent-color);
 }
 
+.lp-product .lp-clear:hover {
+  color: var(--accent-color);
+}
+
+.lp-product .lp-agent-reset:hover {
+  color: var(--text-dark);
+}
+
+.lp-product .lp-tracker-view-btn:hover {
+  background: transparent;
+  color: var(--text-dark);
+}
+
 .lp-product .lp-agent-approve:hover {
   background: var(--button-hover-color);
   color: #fff;
@@ -1662,13 +1682,472 @@
   white-space: nowrap;
 }
 
-/* Fresh inside the window */
-.lp-panel-fresh {
-  padding: clamp(0.7rem, 1.2vw, 0.9rem);
+.lp-panel-home .home-cockpit-strip {
+  grid-template-columns: 1fr 1fr 1.15fr;
+  gap: 0.75rem;
+  margin-bottom: 0.7rem;
+  padding: 0.75rem 0.9rem;
 }
 
-.lp-panel-fresh .lp-fresh {
+.lp-panel-home .cockpit-tile {
+  gap: 0.32rem;
+  padding-top: 0.45rem;
+}
+
+.lp-panel-home .cockpit-tile-label {
+  font-size: 0.68rem;
+}
+
+.lp-panel-home .goal-count {
+  font-size: 1.45rem;
+}
+
+.lp-panel-home .goal-of,
+.lp-panel-home .goal-unit {
+  font-size: 0.72rem;
+}
+
+.lp-panel-home .goal-sub,
+.lp-panel-home .digest-sub,
+.lp-panel-home .attention-breakdown {
+  font-size: 0.66rem;
+}
+
+.lp-panel-home .digest-segment {
+  gap: 2px;
+  padding: 2px;
+}
+
+.lp-panel-home .digest-option {
+  min-height: 24px;
+  padding: 3px 9px;
+  font-size: 0.68rem;
+}
+
+.lp-pick-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 0.55rem;
+  padding: 0.44rem 0;
+  border-bottom: 1px solid var(--border-slate);
+}
+
+.lp-pick-row:last-child {
+  border-bottom: none;
+}
+
+.lp-pick-body {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 0.08rem;
+}
+
+.lp-pick-company {
+  color: var(--text-dark);
+  font-size: 0.76rem;
+  font-weight: 700;
+  line-height: 1.25;
+}
+
+.lp-pick-role {
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: 0.68rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lp-pick-match {
+  padding: 0.12rem 0.4rem;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--primary-green) 14%, transparent);
+  color: var(--accent-color);
+  font-size: 0.64rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.lp-pick-save {
+  color: var(--text-light);
+}
+
+/* For You weekly match email preview */
+.lp-panel-foryou {
+  padding: clamp(0.75rem, 1.3vw, 1rem);
+}
+
+.lp-fy-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.lp-fy-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  padding: 0.65rem 0.85rem;
+  border: 1px solid color-mix(in srgb, var(--font-color) 10%, transparent);
   border-radius: 0.6rem;
+  background: var(--page-bg);
+}
+
+.lp-fy-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  color: var(--accent-color);
+  font-size: 0.82rem;
+  font-weight: 700;
+}
+
+.lp-fy-count-ctrl {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+}
+
+.lp-fy-count-label {
+  color: var(--text-dark);
+  font-size: 0.74rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.lp-fy-count-ctrl input[type="range"] {
+  width: 110px;
+  accent-color: var(--accent-color);
+  cursor: pointer;
+}
+
+.lp-fy-email {
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--font-color) 11%, transparent);
+  border-radius: 0.75rem;
+  background: var(--white);
+}
+
+.lp-fy-email-top {
+  padding: 0.85rem 1rem;
+  border-bottom: 1px solid color-mix(in srgb, var(--font-color) 8%, transparent);
+  background: linear-gradient(135deg, color-mix(in srgb, var(--primary-green) 9%, transparent), transparent);
+}
+
+.lp-fy-email-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.35rem;
+}
+
+.lp-fy-email-from {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  color: var(--text-muted);
+  font-size: 0.72rem;
+  font-weight: 600;
+}
+
+.lp-fy-email-badge {
+  padding: 0.1rem 0.45rem;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--primary-green) 16%, transparent);
+  color: var(--accent-color);
+  font-size: 0.64rem;
+  font-weight: 700;
+}
+
+.lp-fy-email-subject {
+  color: var(--text-dark);
+  font-size: 0.96rem;
+  font-weight: 700;
+  line-height: 1.3;
+}
+
+.lp-fy-email-sub {
+  margin-top: 0.2rem;
+  color: var(--text-muted);
+  font-size: 0.72rem;
+}
+
+.lp-fy-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.lp-fy-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.65rem;
+  padding: 0.6rem 1rem;
+  border-bottom: 1px solid color-mix(in srgb, var(--font-color) 7%, transparent);
+}
+
+.lp-fy-row:last-child {
+  border-bottom: 0;
+}
+
+.lp-fy-row-body {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 0.1rem;
+}
+
+.lp-fy-row-role {
+  overflow: hidden;
+  color: var(--accent-color);
+  font-size: 0.82rem;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lp-fy-row-meta {
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: 0.7rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lp-fy-score {
+  padding: 0.14rem 0.48rem;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--primary-green) 14%, transparent);
+  color: var(--accent-color);
+  font-size: 0.68rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.lp-fy-more {
+  padding: 0.55rem 1rem;
+  color: var(--text-muted);
+  font-size: 0.74rem;
+  font-weight: 600;
+  text-align: center;
+  background: var(--page-bg);
+}
+
+.lp-fy-email-foot {
+  padding: 0.65rem 1rem;
+  border-top: 1px solid color-mix(in srgb, var(--font-color) 7%, transparent);
+  color: var(--text-light);
+  font-size: 0.7rem;
+  text-align: center;
+}
+
+/* Tracker view switcher, list & funnel */
+.lp-tracker-topbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.55rem;
+}
+
+.lp-tracker-views {
+  display: inline-flex;
+  gap: 3px;
+  padding: 3px;
+  border: 1px solid color-mix(in srgb, var(--font-color) 12%, transparent);
+  border-radius: 0.5rem;
+  background: var(--page-bg);
+}
+
+.lp-tracker-view-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.28rem 0.6rem;
+  border: 0;
+  border-radius: 0.35rem;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 0.72rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.lp-tracker-view-btn:hover {
+  color: var(--text-dark);
+}
+
+.lp-tracker-view-btn.is-active {
+  background: var(--white);
+  color: var(--accent-color);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
+.lp-tracker-csv-chip,
+.lp-tracker-share-chip {
+  padding: 0.16rem 0.5rem;
+  border: 1px solid color-mix(in srgb, var(--font-color) 14%, transparent);
+  border-radius: 999px;
+  color: var(--text-muted);
+  font-size: 0.66rem;
+  font-weight: 600;
+}
+
+.lp-tracker-closed {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+  margin-top: 0.5rem;
+  padding-top: 0.45rem;
+  border-top: 1px solid color-mix(in srgb, var(--font-color) 8%, transparent);
+}
+
+.lp-tracker-closed-label {
+  color: var(--text-light);
+  font-size: 0.66rem;
+  font-weight: 600;
+}
+
+.lp-tracker-closed-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.12rem 0.45rem;
+  border-radius: 999px;
+  background: var(--page-bg);
+  color: var(--text-muted);
+  font-size: 0.66rem;
+  font-weight: 600;
+}
+
+.lp-tracker-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid color-mix(in srgb, var(--font-color) 10%, transparent);
+  border-radius: 0.6rem;
+  overflow: hidden;
+  background: var(--white);
+}
+
+.lp-tracker-list-head,
+.lp-tracker-list-row {
+  display: grid;
+  grid-template-columns: 1.1fr 1.8fr auto;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.58rem 0.85rem;
+}
+
+.lp-tracker-list-head {
+  background: var(--page-bg);
+  color: var(--text-muted);
+  font-size: 0.66rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.lp-tracker-list-row {
+  border-top: 1px solid color-mix(in srgb, var(--font-color) 7%, transparent);
+}
+
+.lp-tracker-list-company {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  color: var(--text-dark);
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+
+.lp-tracker-list-role {
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: 0.75rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lp-tracker-stage-pill {
+  padding: 0.14rem 0.5rem;
+  border-radius: 999px;
+  font-size: 0.66rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.lp-tracker-funnel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+  padding: 1rem;
+  border: 1px solid color-mix(in srgb, var(--font-color) 10%, transparent);
+  border-radius: 0.6rem;
+  background: var(--white);
+}
+
+.lp-tracker-funnel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  color: var(--text-dark);
+  font-size: 0.88rem;
+  font-weight: 700;
+}
+
+.lp-tracker-funnel-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.lp-funnel-row {
+  display: grid;
+  grid-template-columns: 5.5rem minmax(0, 1fr) 2rem;
+  align-items: center;
+  gap: 0.65rem;
+}
+
+.lp-funnel-label {
+  color: var(--text-dark);
+  font-size: 0.76rem;
+  font-weight: 600;
+}
+
+.lp-funnel-track {
+  height: 16px;
+  border-radius: 999px;
+  background: var(--page-bg);
+  overflow: hidden;
+}
+
+.lp-funnel-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 260ms ease;
+}
+
+.lp-funnel-val {
+  color: var(--text-muted);
+  font-size: 0.76rem;
+  font-weight: 700;
+  text-align: right;
+}
+
+.lp-funnel-note {
+  margin: 0.2rem 0 0;
+  color: var(--text-light);
+  font-size: 0.72rem;
+  line-height: 1.5;
 }
 
 /* Tracker inside the window */
@@ -1959,18 +2438,40 @@
   }
 
   .landing-title {
-    font-size: clamp(2.75rem, 12vw, 4rem);
-    line-height: 1.02;
+    font-size: clamp(2.55rem, 11vw, 3.6rem);
+    line-height: 1.03;
+    margin: 0.5rem 0 0.9rem;
   }
 
   .landing-subtitle {
-    font-size: 1.08rem;
-    line-height: 1.7;
+    font-size: 1rem;
+    line-height: 1.62;
+  }
+
+  .landing-cta-group {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.6rem;
+    width: 100%;
+    margin-top: 1.35rem;
+  }
+
+  .landing-cta {
+    padding: 0.78rem 0.75rem;
+    font-size: 0.92rem;
+    white-space: nowrap;
+    text-align: center;
   }
 
   .landing-cta-banner-inner {
     flex-direction: column;
-    align-items: flex-start;
+    align-items: stretch;
+    gap: 1.25rem;
+    padding: 1.5rem 1.3rem;
+  }
+
+  .landing-cta-banner-inner .landing-cta-group {
+    margin-top: 0.2rem;
   }
 
   .lp-job-grid-three {
@@ -2011,8 +2512,8 @@
   }
 }
 
-/* The walkthrough stacks: copy, the same sticky window, then the features.
-   DOM order is already hero → window → features, so no order overrides. */
+/* The walkthrough stacks in normal flow: copy, window, then features.
+   Nothing is pinned on phones, so the page scrolls the way a phone expects. */
 @media (max-width: 980px) {
   .lp-walkthrough-grid {
     display: flex;
@@ -2024,16 +2525,8 @@
     padding: 1.75rem 0 1.25rem;
   }
 
-  /* The site header is not fixed, so it is gone by the time the window
-     sticks. Pinning it to the top keeps hero and feature copy from sliding
-     through a header-shaped gap above the window. */
   .lp-visual {
-    position: sticky;
-    top: 0;
-    z-index: 20;
     padding: 0.25rem 0 0.6rem;
-    background: var(--header-bg);
-    box-shadow: 0 14px 20px -22px rgba(23, 43, 77, 0.5);
   }
 
   .lp-visual-sticky {
@@ -2041,10 +2534,52 @@
     padding-top: 0;
   }
 
-  /* Half the screen at most, so the feature copy below the window has room to
-     be read in full. Short phones get a smaller window (see max-height query). */
+  .lp-mobile-tabs {
+    display: flex;
+    gap: 0.35rem;
+    overflow-x: auto;
+    padding: 0 0 0.65rem;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .lp-mobile-tabs::-webkit-scrollbar {
+    display: none;
+  }
+
+  .lp-mobile-tab {
+    flex: 0 0 auto;
+    min-height: 36px;
+    padding: 0.4rem 0.8rem;
+    border: 1px solid color-mix(in srgb, var(--font-color) 14%, transparent);
+    border-radius: 999px;
+    background: var(--white);
+    color: var(--text-muted);
+    font: inherit;
+    font-size: 0.82rem;
+    font-weight: 600;
+    line-height: 1;
+    white-space: nowrap;
+    cursor: pointer;
+    box-shadow: none;
+  }
+
+  .lp-mobile-tab:hover {
+    color: var(--text-dark);
+    background: var(--white);
+    transform: none;
+    box-shadow: none;
+  }
+
+  .lp-mobile-tab.is-active {
+    border-color: var(--primary-green);
+    background: var(--primary-green-light);
+    color: var(--accent-color);
+  }
+
+  /* Bounded height so the preview stays easy to read and tap through. */
   .lp-product {
-    height: min(440px, 50svh);
+    height: min(460px, 56svh);
   }
 
   /* The panels scroll on a phone; let the page take over once a panel reaches
@@ -2053,48 +2588,23 @@
     overscroll-behavior: auto;
   }
 
-  /* The last copy stays docked until the window has left the screen: the
-     window's sticky range (the grid) ends the copy's height (--lp-tail, plus
-     the dock gap and paddings) before the features do. The section's padding
-     absorbs that overhang so the next section never overlaps it. Both
-     variables are measured in Landing.tsx. */
-  .lp-walkthrough {
-    padding-bottom: calc(var(--lp-tail, 0px) + 88px + 2rem);
-  }
-
   .lp-features {
-    padding-bottom: 2rem;
-    margin-bottom: calc(-1 * (var(--lp-tail, 0px) + 88px));
+    padding-bottom: 1rem;
   }
 
   .lp-feature {
-    min-height: 72svh;
+    min-height: 0;
     justify-content: flex-start;
-    padding: 1.25rem 0 2rem;
-    opacity: 0.6;
-  }
-
-  .lp-feature.is-active {
+    padding: 1.25rem 0 1.5rem;
     opacity: 1;
   }
 
   .lp-feature-tracker {
-    min-height: 120svh;
+    min-height: 0;
   }
 
-  /* Each feature's copy docks just below the pinned window while its feature
-     scrolls by, so the active copy is never under the window. The 16px gap
-     must match STACKED_DOCK_GAP in Landing.tsx. */
   .lp-feature-copy {
-    position: sticky;
-    top: calc(var(--lp-sticky-h, 50svh) + 16px);
-    transition: opacity 200ms ease-out;
-  }
-
-  /* A copy the reader has moved past slides under the window; fade it out so
-     its lines are not sliced at the window's edge. */
-  .lp-feature.is-past .lp-feature-copy {
-    opacity: 0;
+    position: static;
   }
 
   .lp-feature-title {
@@ -2103,8 +2613,8 @@
 
 }
 
-/* Short phones (iPhone SE and similar): a smaller pinned window leaves room
-   for the longest feature copy below it. */
+/* Short phones (iPhone SE and similar): a smaller window keeps the preview
+   from crowding the copy below it. */
 @media (max-width: 980px) and (max-height: 720px) {
   .lp-product {
     height: min(360px, 44svh);
@@ -2127,25 +2637,27 @@
     padding: 0.6rem;
   }
 
-  .lp-panel-home .stat-bar {
-    flex-direction: row;
-    flex-wrap: wrap;
-    padding: 0.5rem 0.6rem;
-    gap: 0.35rem;
+  .lp-panel-home .home-cockpit-strip {
+    grid-template-columns: 1fr 1fr;
+    gap: 0.5rem;
+    margin-bottom: 0.6rem;
+    padding: 0.6rem 0.65rem;
   }
 
-  .lp-panel-home .stat-divider,
-  .lp-panel-home .stat-ring-container {
-    display: none;
+  .lp-panel-home .goal-sub,
+  .lp-panel-home .digest-sub,
+  .lp-panel-home .attention-breakdown {
+    font-size: 0.64rem;
+    line-height: 1.35;
   }
 
-  .lp-panel-home .stat-item {
-    flex: 1 1 30%;
-    padding-top: 0.35rem;
+  .lp-panel-home .home-columns {
+    grid-template-columns: 1fr;
+    gap: 0.55rem;
   }
 
-  .lp-panel-home .stat-item-value {
-    font-size: 1rem;
+  .lp-panel-home .digest-tile {
+    grid-column: 1 / -1;
   }
 
   .lp-panel-home .home-card {
@@ -2154,6 +2666,13 @@
 
   .lp-panel-home .recent-job-row {
     grid-template-columns: 1.2fr 1.6fr;
+  }
+
+  .lp-tracker-list-head,
+  .lp-tracker-list-row {
+    grid-template-columns: 1fr 1.2fr auto;
+    gap: 0.45rem;
+    padding: 0.5rem 0.65rem;
   }
 
   .lp-panel-tracker {
@@ -2181,15 +2700,16 @@
   }
 
   .landing-footer-nav {
+    display: flex;
     flex-wrap: wrap;
-    gap: 0.25rem 1rem;
+    gap: 0 1.15rem;
   }
 
   .landing-footer-nav a {
     display: inline-flex;
     align-items: center;
-    min-height: 44px;
-    padding: 0.5rem 0;
+    min-height: 40px;
+    padding: 0.25rem 0;
   }
 
   .landing-differentiator a {

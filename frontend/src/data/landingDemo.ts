@@ -35,7 +35,13 @@ export const SAMPLE_TRACKED: Record<JobStatus, TrackedJob[]> = {
   ],
 };
 
-export const SAMPLE_BOARD_ORDER: JobStatus[] = ["Saved", "Applied", "Interview", "Offer", "Rejected"];
+export const SAMPLE_BOARD_ORDER: JobStatus[] = ["Saved", "Applied", "OA", "Interview", "Offer"];
+
+export const CLOSED_STAGE_SUMMARY: Array<{ status: JobStatus; count: number }> = [
+  { status: "Rejected", count: 1 },
+  { status: "Ghosted", count: 1 },
+  { status: "Withdrawn", count: 1 },
+];
 
 // The application that walks across the board in the tracking demo.
 export const DEMO_MOVE_JOB: TrackedJob = {
@@ -135,25 +141,51 @@ export function matchesFilters(listing: SampleListing, filters: DemoFilters) {
 // Recent activity shown on the sample home screen. It mirrors the events the
 // real home feed records when a tracked job is saved or moved.
 export const SAMPLE_ACTIVITY = [
-  { text: "Moved Spotify to Applied", when: "yesterday" },
+  { text: "Moved Spotify → Applied", when: "yesterday" },
   { text: "Saved Google to tracker", when: "2 days ago" },
-  { text: "Moved Databricks to Offer", when: "4 days ago" },
-  { text: "Saved IBM to tracker", when: "5 days ago" },
-  { text: "Moved Nvidia to Interview", when: "6 days ago" },
-  { text: "Moved Airbnb to Applied", when: "8 days ago" },
+  { text: "Moved Figma → OA", when: "3 days ago" },
+  { text: "Moved Databricks → Offer", when: "4 days ago" },
+  { text: "Moved Nvidia → Interview", when: "6 days ago" },
+  { text: "Moved Airbnb → Applied", when: "8 days ago" },
 ];
 
-// The tracker demo walks one application through these stages, in the same
-// order the tracker columns use.
-export const TRACKER_STAGES: JobStatus[] = ["Saved", "Applied", "Interview", "Offer", "Rejected"];
+export type SampleMatch = {
+  company: string;
+  role: string;
+  location: string;
+  match: string;
+  posted: string;
+  visa?: boolean;
+  faang?: boolean;
+};
+
+export const SAMPLE_FOR_YOU_MATCHES: SampleMatch[] = [
+  { company: "Stripe", role: "Backend Engineer Intern", location: "Remote", match: "98%", posted: "2h ago", visa: true },
+  { company: "Spotify", role: "Frontend Engineer Intern", location: "New York, NY", match: "95%", posted: "6h ago", faang: true },
+  { company: "Databricks", role: "Software Engineering Intern", location: "Bellevue, WA", match: "93%", posted: "1d ago", visa: true },
+  { company: "Nvidia", role: "Deep Learning Intern", location: "Santa Clara, CA", match: "91%", posted: "1d ago", faang: true },
+  { company: "Airbnb", role: "Software Engineer Intern", location: "San Francisco, CA", match: "89%", posted: "2d ago", faang: true },
+  { company: "IBM", role: "Data Analyst Intern", location: "Remote", match: "86%", posted: "2d ago", visa: true },
+];
+
+export const SAMPLE_FUNNEL: Array<{ status: JobStatus; count: number; pct: number }> = [
+  { status: "Saved", count: 18, pct: 100 },
+  { status: "Applied", count: 12, pct: 67 },
+  { status: "OA", count: 5, pct: 28 },
+  { status: "Interview", count: 3, pct: 17 },
+  { status: "Offer", count: 1, pct: 6 },
+];
+
+// The tracker demo walks one application through these active stages.
+export const TRACKER_STAGES: JobStatus[] = ["Saved", "Applied", "OA", "Interview", "Offer"];
 
 export const STAGE_COPY: Record<JobStatus, string> = {
-  OA: "OA / Screen",
-  Ghosted: "Ghosted",
-  Withdrawn: "Withdrawn",
   Saved: "Save a role from the job board and it lands in Saved, with its link and location intact.",
   Applied: "When you submit the application, move the card to Applied and keep the date with it.",
+  OA: "Track online assessments and timed screens separately so deadlines never sneak up.",
   Interview: "Interviews go in their own column, so you always know what needs prep this week.",
   Offer: "Offers sit at the end of the funnel, next to everything still in progress.",
-  Rejected: "Closed applications stay on the board, so the history of your search stays complete.",
+  Rejected: "Closed applications stay out of the active board so history stays complete.",
+  Ghosted: "Flag silent applications as Ghosted to keep your funnel metrics honest.",
+  Withdrawn: "Log withdrawn roles when you accept another offer or change tracks.",
 };
