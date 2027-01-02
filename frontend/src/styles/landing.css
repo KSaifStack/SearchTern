@@ -87,6 +87,11 @@
   line-height: 1.65;
 }
 
+.lp-kw {
+  color: var(--accent-color);
+  font-weight: 600;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .lp-feature,
   .lp-feature-copy {
@@ -745,8 +750,17 @@
   font-weight: 600;
 }
 
-.lp-step:hover {
-  color: var(--text-dark);
+.lp-step:hover,
+.lp-step:active {
+  background-color: var(--button-hover-color);
+  border-color: var(--button-hover-color);
+  color: #fff;
+}
+
+.lp-step:hover .lp-step-count,
+.lp-step:active .lp-step-count {
+  background: rgba(255, 255, 255, 0.22);
+  color: #fff;
 }
 
 .lp-step.is-active {
@@ -1248,6 +1262,219 @@
   display: none;
 }
 
+.lp-mobile-only {
+  display: none;
+}
+
+.lp-desktop-only {
+  display: block;
+}
+
+@media (max-width: 980px) {
+  .lp-desktop-only {
+    display: none;
+  }
+
+  .lp-mobile-only {
+    display: block;
+  }
+
+  .lp-m-hero {
+    padding: 1.5rem 16px 1.75rem;
+    background: var(--header-bg);
+  }
+
+  .lp-m-title {
+    margin: 0.25rem 0 0.85rem;
+    font-size: clamp(2.45rem, 10.5vw, 3.35rem);
+    line-height: 1.02;
+    letter-spacing: -0.04em;
+  }
+
+  .lp-m-sub {
+    font-size: 0.98rem;
+    line-height: 1.6;
+    max-width: 44ch;
+  }
+
+  .lp-m-ctas {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.6rem;
+    margin-top: 1.25rem;
+  }
+
+  .lp-m-ctas .landing-cta {
+    padding: 0.78rem 0.6rem;
+    font-size: 0.9rem;
+    white-space: nowrap;
+    text-align: center;
+  }
+
+  .lp-m-card {
+    overflow: hidden;
+    border: 1px solid color-mix(in srgb, var(--font-color) 12%, transparent);
+    border-radius: 1rem;
+    background: var(--white);
+    box-shadow: 0 22px 48px -38px rgba(23, 43, 77, 0.55);
+  }
+
+  .lp-m-hero-card {
+    margin-top: 1.5rem;
+  }
+
+  /* Flatten every reused panel inside mobile cards so there are ZERO nested vertical scrollbars */
+  .lp-m-card .lp-panel {
+    position: static;
+    inset: auto;
+    overflow: visible;
+    opacity: 1;
+    visibility: visible;
+    transform: none;
+    transition: none;
+    padding: 0.85rem;
+  }
+
+  .lp-m-card .lp-panel-home {
+    padding: 0;
+  }
+
+  .lp-m-card .home-layout {
+    max-width: none;
+    padding: 0.7rem;
+  }
+
+  .lp-m-card .home-cockpit-strip {
+    grid-template-columns: 1fr 1fr;
+    gap: 0.55rem;
+    margin-bottom: 0.65rem;
+    padding: 0.65rem;
+  }
+
+  .lp-m-card .digest-tile {
+    grid-column: 1 / -1;
+  }
+
+  .lp-m-card .home-columns {
+    grid-template-columns: 1fr;
+    gap: 0.65rem;
+  }
+
+  .lp-m-card .home-card {
+    min-height: 0;
+    padding: 0.75rem !important;
+  }
+
+  .lp-m-card .lp-panel-agent {
+    padding: 0;
+  }
+
+  .lp-m-card .lp-panel-agent .lp-agent {
+    height: auto;
+    overflow: visible;
+  }
+
+  .lp-m-card .lp-agent-item,
+  .lp-m-card .lp-agent-result {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .lp-m-card .lp-agent-actions {
+    grid-column: 1 / -1;
+    justify-content: flex-end;
+  }
+
+  .lp-m-card .lp-job-grid-two {
+    grid-template-columns: 1fr;
+  }
+
+  .lp-m-card .search-input {
+    width: 100%;
+    font-size: 16px;
+  }
+
+  .lp-m-card .lp-board-viewport {
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .lp-m-card .lp-tracker-list-head,
+  .lp-m-card .lp-tracker-list-row {
+    grid-template-columns: 1fr 1.2fr auto;
+    gap: 0.45rem;
+    padding: 0.5rem 0.65rem;
+  }
+
+  .lp-m-card button {
+    min-height: 0;
+  }
+
+  /* High-contrast metric strip */
+  .lp-m-stats {
+    padding: 0.4rem 16px 2rem;
+    background: var(--header-bg);
+  }
+
+  .lp-m-stat-row {
+    display: grid;
+    grid-template-columns: 5.5rem minmax(0, 1fr);
+    align-items: center;
+    gap: 1rem;
+    padding: 1.05rem 0;
+    border-top: 1px solid color-mix(in srgb, var(--font-color) 11%, transparent);
+  }
+
+  .lp-m-stat-row:last-child {
+    border-bottom: 1px solid color-mix(in srgb, var(--font-color) 11%, transparent);
+  }
+
+  .lp-m-stat-num {
+    color: var(--text-dark);
+    font-size: 1.75rem;
+    font-weight: 800;
+    letter-spacing: -0.03em;
+    line-height: 1;
+  }
+
+  .lp-m-stat-desc {
+    color: var(--text-muted);
+    font-size: 0.9rem;
+    line-height: 1.45;
+  }
+
+  /* Paired feature cards (copy + live visual directly below) */
+  .lp-m-features {
+    display: flex;
+    flex-direction: column;
+    gap: 2.5rem;
+    padding: 2.5rem 16px 2.25rem;
+    background: var(--header-bg);
+  }
+
+  .lp-m-feature {
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
+  }
+
+  .lp-m-feature-title {
+    margin: 0;
+    color: var(--text-dark);
+    font-size: clamp(1.65rem, 6.8vw, 2.05rem);
+    font-weight: 800;
+    line-height: 1.08;
+    letter-spacing: -0.03em;
+  }
+
+  .lp-m-feature-desc {
+    margin: 0 0 0.45rem;
+    color: var(--text-muted);
+    font-size: 0.95rem;
+    line-height: 1.55;
+  }
+}
+
 .landing-company-marquee {
   width: 100%;
   overflow: hidden;
@@ -1486,12 +1713,53 @@
   box-shadow: none;
 }
 
+.lp-m-card .lp-step:hover,
+.lp-m-card .lp-step:active,
+.lp-m-card .lp-tracker-view-btn:hover,
+.lp-m-card .lp-tracker-view-btn:active,
+.lp-m-card .digest-option:hover,
+.lp-m-card .digest-option:active {
+  background-color: var(--button-hover-color);
+  border-color: var(--button-hover-color);
+  color: #fff;
+}
+
+.lp-m-card .lp-tracker-view-btn:hover svg,
+.lp-m-card .lp-tracker-view-btn:active svg {
+  color: #fff;
+}
+
+.lp-m-card .lp-step.is-active:hover,
+.lp-m-card .lp-step.is-active:active {
+  background-color: var(--button-hover-color);
+  border-color: var(--button-hover-color);
+  color: #fff;
+}
+
+.lp-m-card .lp-step:hover .lp-step-count,
+.lp-m-card .lp-step:active .lp-step-count {
+  background: rgba(255, 255, 255, 0.22);
+  color: #fff;
+}
+
 .lp-product .lp-step:hover,
+.lp-product .lp-step:active,
 .lp-product .lp-clear:hover,
 .lp-product .lp-agent-reject:hover,
 .lp-product .lp-agent-reset:hover,
 .lp-product .tracker-card button:hover {
   background-color: transparent;
+}
+
+.lp-product .lp-step:hover,
+.lp-product .lp-step:active {
+  color: var(--text-dark);
+}
+
+.lp-product .lp-step:hover .lp-step-count,
+.lp-product .lp-step:active .lp-step-count {
+  background: color-mix(in srgb, var(--font-color) 8%, transparent);
+  color: inherit;
 }
 
 .lp-product .tracker-card button:hover {
