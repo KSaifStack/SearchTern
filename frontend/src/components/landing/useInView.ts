@@ -1,4 +1,17 @@
 import { useEffect, useRef, useState } from "react";
+import { getSecondsUntilNextHour } from "../../services/internshipmanager";
+
+// The landing preview uses the same clock as the real board, so the countdown
+// is never a made-up number.
+export function useRefreshCountdown() {
+  const [seconds, setSeconds] = useState(() => getSecondsUntilNextHour());
+  useEffect(() => {
+    const id = window.setInterval(() => setSeconds(getSecondsUntilNextHour()), 1000);
+    return () => window.clearInterval(id);
+  }, []);
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${pad(Math.floor(seconds / 60))}:${pad(seconds % 60)}`;
+}
 
 // One-shot in-view trigger for the landing demos: reveal animations and demo
 // auto-play should start when the visitor actually reaches the section.

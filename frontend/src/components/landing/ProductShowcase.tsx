@@ -20,8 +20,7 @@ import { CompanyFavicon } from "../CompanyFavicon";
 import { JobCard } from "../JobCard";
 import { STATUS_COLORS, statusLabel } from "../../utils/jobStatus";
 import type { JobStatus, TrackedJob } from "../TrackerContext";
-import { getSecondsUntilNextHour } from "../../services/internshipmanager";
-import { prefersReducedMotion } from "./useInView";
+import { prefersReducedMotion, useRefreshCountdown } from "./useInView";
 import { DemoJobCard } from "./DemoJobCard";
 import "../../styles/Home.css";
 import {
@@ -43,18 +42,6 @@ import {
   postedLabel,
   type DemoFilters,
 } from "../../data/landingDemo";
-
-// The landing preview uses the same clock as the real board, so the countdown
-// is never a made-up number.
-function useRefreshCountdown() {
-  const [seconds, setSeconds] = useState(() => getSecondsUntilNextHour());
-  useEffect(() => {
-    const id = window.setInterval(() => setSeconds(getSecondsUntilNextHour()), 1000);
-    return () => window.clearInterval(id);
-  }, []);
-  const pad = (value: number) => String(value).padStart(2, "0");
-  return `${pad(Math.floor(seconds / 60))}:${pad(seconds % 60)}`;
-}
 
 // Every state keeps moving while it is on screen, so the window reads as a
 // live board instead of a screenshot. Visitors who ask for reduced motion get
@@ -119,7 +106,7 @@ function Panel({
 // ── 1. Home cockpit ────────────────────────────────────────────────────────
 // Mirrors the reworked signed-in Home cockpit (weekly goal, streak, attention
 // queue, weekly match email toggle, For You Picks, and recent activity).
-function HomePanel({ active, listingCount }: { active: boolean; listingCount: number | null }) {
+export function HomePanel({ active, listingCount }: { active: boolean; listingCount: number | null }) {
   const live = useCycle(active, SAMPLE_ACTIVITY.length, 2600);
   const [digestOn, setDigestOn] = useState(true);
   const picks = SAMPLE_FOR_YOU_MATCHES.slice(0, 5);
@@ -228,7 +215,7 @@ function HomePanel({ active, listingCount }: { active: boolean; listingCount: nu
 }
 
 // ── 2. Job discovery ───────────────────────────────────────────────────────
-function DiscoveryPanel({
+export function DiscoveryPanel({
   active,
   listingCount,
   countdown,
@@ -356,7 +343,7 @@ const FILTER_SCRIPT: DemoFilters[] = [
   EMPTY_FILTERS,
 ];
 
-function FiltersPanel({ active }: { active: boolean }) {
+export function FiltersPanel({ active }: { active: boolean }) {
   const reduce = prefersReducedMotion();
   const [filters, setFilters] = useState<DemoFilters>(() =>
     reduce ? FILTER_SCRIPT[2] : EMPTY_FILTERS,
@@ -524,7 +511,7 @@ function FiltersPanel({ active }: { active: boolean }) {
 }
 
 // ── 4. For You & weekly match emails ───────────────────────────────────────
-function ForYouPanel({ active, countdown }: { active: boolean; countdown: string }) {
+export function ForYouPanel({ active, countdown }: { active: boolean; countdown: string }) {
   const [count, setCount] = useState(5);
   const shown = SAMPLE_FOR_YOU_MATCHES.slice(0, Math.min(SAMPLE_FOR_YOU_MATCHES.length, count));
   const extraCount = Math.max(0, count - shown.length);
@@ -601,7 +588,7 @@ function ForYouPanel({ active, countdown }: { active: boolean; countdown: string
 const LOOP_STAGES: JobStatus[] = TRACKER_STAGES;
 type TrackerView = "board" | "list" | "chart";
 
-function TrackerPanel({
+export function TrackerPanel({
   active,
   stage,
   onStage,
@@ -839,7 +826,7 @@ const AGENT_ACTIVITY = [
   "Preparing tracker update…",
 ];
 
-function AgentPanel({ active }: { active: boolean }) {
+export function AgentPanel({ active }: { active: boolean }) {
   const [decision, setDecision] = useState<Decision>("pending");
   const tick = useCycle(active && decision === "pending", AGENT_ACTIVITY.length, 1800);
 

@@ -1,8 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { pullCount } from "../api/internships";
-import { ProductShowcase } from "../components/landing/ProductShowcase";
-import { prefersReducedMotion } from "../components/landing/useInView";
+import {
+  AgentPanel,
+  DiscoveryPanel,
+  FiltersPanel,
+  ForYouPanel,
+  HomePanel,
+  ProductShowcase,
+  TrackerPanel,
+} from "../components/landing/ProductShowcase";
+import { prefersReducedMotion, useRefreshCountdown } from "../components/landing/useInView";
 import { TRACKER_STAGES } from "../data/landingDemo";
 import { KOFI_URL } from "../utils/support";
 import { captureEvent } from "../lib/posthog";
@@ -36,27 +44,126 @@ const FAANG_PLUS_LOGOS = [
 const FEATURES = [
   {
     title: "Opportunities, refreshed hourly.",
-    body: "Every listing is pulled directly from company ATS systems with the details that matter: company, role, location, type, season, and posting date. Updated every hour.",
+    body: (
+      <>
+        Every listing is pulled directly from <strong className="lp-kw">company ATS systems</strong> with the details that matter: company, role, location, type, season, and posting date. <strong className="lp-kw">Updated every hour.</strong>
+      </>
+    ),
   },
   {
     title: "Find opportunities that fit you.",
-    body: "Narrow the board with filters it actually ships: date posted, internship or new grad, role category, FAANG+, and H-1B sponsor history.",
+    body: (
+      <>
+        Narrow the board with filters it actually ships: <strong className="lp-kw">date posted</strong>, <strong className="lp-kw">internship or new grad</strong>, <strong className="lp-kw">role category</strong>, <strong className="lp-kw">FAANG+</strong>, and <strong className="lp-kw">H-1B sponsor history</strong>.
+      </>
+    ),
   },
   {
     title: "Top matches in your inbox.",
-    body: "Set your For You preferences once and get curated matches delivered weekly. Only sent when there's something new. Unsubscribe any time.",
+    body: (
+      <>
+        Set your <strong className="lp-kw">For You</strong> preferences once and get <strong className="lp-kw">curated matches delivered weekly</strong>. Only sent when there&apos;s something new. <strong className="lp-kw">Unsubscribe any time.</strong>
+      </>
+    ),
   },
   {
     title: "Every application, organized.",
-    body: "Switch between Board, List, and a shareable Funnel chart. Track Saved, Applied, OA / Screen, Interview, Offer, Rejected, Ghosted, and Withdrawn with next steps and CSV import/export.",
+    body: (
+      <>
+        Switch between <strong className="lp-kw">Board</strong>, <strong className="lp-kw">List</strong>, and a <strong className="lp-kw">shareable Funnel chart</strong>. Track Saved, Applied, OA / Screen, Interview, Offer, Rejected, Ghosted, and Withdrawn with <strong className="lp-kw">next steps</strong> and <strong className="lp-kw">CSV import/export</strong>.
+      </>
+    ),
   },
   {
     title: "Your job search, with a little help.",
-    body: "The agent can search listings, save roles to your tracker, and update stages. Applications are never submitted for you. You apply directly on the employer site.",
+    body: (
+      <>
+        The agent can <strong className="lp-kw">search listings</strong>, <strong className="lp-kw">save roles</strong> to your tracker, and <strong className="lp-kw">update stages</strong>. Applications are <strong className="lp-kw">never submitted for you</strong>. You apply directly on the employer site.
+      </>
+    ),
   },
 ];
 
-const MOBILE_TABS = ["Home", "Listings", "Filters", "Weekly", "Tracker", "Agent"] as const;
+function MobileLandingStory({
+  user,
+  listingCount,
+  stageIndex,
+  onStageTick,
+}: {
+  user: unknown;
+  listingCount: number | null;
+  stageIndex: number;
+  onStageTick: (index: number) => void;
+}) {
+  const countdown = useRefreshCountdown();
+
+  const panels = [
+    <DiscoveryPanel key="disc" active listingCount={listingCount} countdown={countdown} />,
+    <FiltersPanel key="filt" active />,
+    <ForYouPanel key="fy" active countdown={countdown} />,
+    <TrackerPanel key="trk" active stage={TRACKER_STAGES[stageIndex]} onStage={onStageTick} onStageTick={onStageTick} />,
+    <AgentPanel key="agt" active />,
+  ];
+
+  return (
+    <div className="lp-mobile-only">
+      <section className="lp-m-hero" aria-labelledby="landing-title-mobile">
+        <h1 className="landing-title lp-m-title" id="landing-title-mobile">
+          Find listings. <span className="landing-accent">Track every application.</span>
+        </h1>
+        <p className="landing-subtitle lp-m-sub">
+          Search internships and new-grad roles from <strong className="lp-kw">45+</strong> company ATS systems, refreshed hourly. Free and open source.
+        </p>
+        <div className="landing-cta-group lp-m-ctas">
+          <Link
+            to="/jobs"
+            className="landing-cta landing-cta-primary"
+            onClick={() => captureEvent("landing_cta_clicked", { cta: "browse_jobs", placement: "hero_mobile" })}
+          >
+            Browse Jobs
+          </Link>
+          <Link
+            to={user ? "/jobs?forYou=1" : `/auth?tab=signup&next=${encodeURIComponent("/jobs?forYou=1")}`}
+            className="landing-cta landing-cta-secondary"
+            onClick={() => captureEvent("landing_cta_clicked", { cta: user ? "open_for_you" : "get_matched", placement: "hero_mobile" })}
+          >
+            {user ? "Open For You" : "Get matched"}
+          </Link>
+        </div>
+        <div className="lp-m-card lp-m-hero-card">
+          <HomePanel active listingCount={listingCount} />
+        </div>
+      </section>
+
+      <section className="lp-m-stats" aria-label="SearchTern highlights">
+        <div className="lp-m-stat-row">
+          <span className="lp-m-stat-num">45+</span>
+          <span className="lp-m-stat-desc">Company ATS systems polled directly every hour</span>
+        </div>
+        <div className="lp-m-stat-row">
+          <span className="lp-m-stat-num">Hourly</span>
+          <span className="lp-m-stat-desc">Fresh listings without stale reposts or dead links</span>
+        </div>
+        <div className="lp-m-stat-row">
+          <span className="lp-m-stat-num">$0</span>
+          <span className="lp-m-stat-desc">Free and open source — no paywall to browse or track</span>
+        </div>
+      </section>
+
+      <section className="lp-m-features" aria-label="How SearchTern works">
+        {FEATURES.map((feature, index) => (
+          <article className="lp-m-feature" key={feature.title}>
+            <h2 className="lp-m-feature-title">{feature.title}</h2>
+            <p className="lp-m-feature-desc">{feature.body}</p>
+            <div className="lp-m-card">
+              {panels[index]}
+            </div>
+          </article>
+        ))}
+      </section>
+    </div>
+  );
+}
 
 function Landing() {
   const { user } = useAuth();
@@ -144,7 +251,14 @@ function Landing() {
 
   return (
     <main className="landing">
-      <section className="lp-walkthrough" aria-labelledby="landing-title">
+      <MobileLandingStory
+        user={user}
+        listingCount={listingCount}
+        stageIndex={stageIndex}
+        onStageTick={setStageIndex}
+      />
+
+      <section className="lp-walkthrough lp-desktop-only" aria-labelledby="landing-title">
         <div className="lp-walkthrough-grid">
           <div className="lp-hero-copy">
             <div className="landing-hero-content">
@@ -152,7 +266,7 @@ function Landing() {
                 Find listings. <span className="landing-accent">Track every application.</span>
               </h1>
               <p className="landing-subtitle">
-                Search internships and new-grad roles from <span className="landing-accent">45+</span> company ATS systems, refreshed hourly. Get weekly match emails, track every stage, and keep it all free and open source.
+                Search internships and new-grad roles from <strong className="lp-kw">45+</strong> company ATS systems, refreshed hourly. Get weekly match emails, track every stage, and keep it all free and open source.
               </p>
               <div className="landing-cta-group">
                 <Link
@@ -175,20 +289,6 @@ function Landing() {
 
           <div className="lp-visual">
             <div className="lp-visual-sticky">
-              <div className="lp-mobile-tabs" role="tablist" aria-label="Product preview sections">
-                {MOBILE_TABS.map((label, index) => (
-                  <button
-                    key={label}
-                    type="button"
-                    role="tab"
-                    aria-selected={state === index}
-                    className={`lp-mobile-tab${state === index ? " is-active" : ""}`}
-                    onClick={() => setState(index)}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
               <ProductShowcase
                 state={state}
                 stage={TRACKER_STAGES[stageIndex]}
